@@ -8,6 +8,27 @@ pdf_bp = Blueprint('pdf', __name__)
 
 @pdf_bp.route('/api/v1/health', methods=['GET'])
 def health_check():
+    """
+    Service Health Check
+    ---
+    tags:
+      - System Monitoring
+    responses:
+      200:
+        description: Service is healthy and operational
+        schema:
+          type: object
+          properties:
+            status:
+              type: string
+              example: "healthy"
+            service:
+              type: string
+              example: "docten-pdf-engine"
+            version:
+              type: string
+              example: "1.0.0"
+    """
     return jsonify({
         "status": "healthy",
         "service": "docten-pdf-engine",
@@ -17,7 +38,63 @@ def health_check():
 @pdf_bp.route('/api/v1/generate-invoice', methods=['POST'])
 def generate_invoice():
     """
-    Accepts JSON, validates it via Pydantic, renders it, and returns a binary PDF stream.
+    Generate a styled PDF Invoice from JSON input
+    ---
+    tags:
+      - Document Generation
+    parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required:
+            - invoice_id
+            - customer_name
+            - customer_email
+            - items
+          properties:
+            invoice_id:
+              type: string
+              example: "INV-2026-904"
+            customer_name:
+              type: string
+              example: "Dublin Logistics Ltd"
+            customer_email:
+              type: string
+              example: "billing@dublin-logistics.ie"
+            items:
+              type: array
+              items:
+                type: object
+                required:
+                  - description:
+                  - quantity:
+                  - unit_price:
+                properties:
+                  description:
+                    type: string
+                    example: "Regional Road Transport"
+                  quantity:
+                    type: integer
+                    example: 1
+                  unit_price:
+                    type: number
+                    example: 320.00
+    responses:
+      200:
+        description: PDF generated successfully as a binary stream
+        content:
+          application/pdf:
+            schema:
+              type: string
+              format: binary
+      400:
+        description: Missing JSON request body
+      422:
+        description: Input payload validation failed
+      500:
+        description: Internal PDF compiler error
     """
     # 1. Ensure a JSON request body exists
     data = request.get_json()
