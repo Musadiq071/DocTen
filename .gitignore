@@ -1,0 +1,16 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments & Dependencies
+venv/
+env/
+.venv
+.env
+
+# Local Generated Artifacts & IDEs
+*.pdf
+.DS_Store
+.vscode/
+.idea/
