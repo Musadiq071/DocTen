@@ -1,0 +1,19 @@
+version: '3.8'
+
+services:
+  docten-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: docten:latest
+    container_name: docten_prod_service
+    ports:
+      - "5000:5000"
+    environment:
+      - FLASK_ENV=production
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
