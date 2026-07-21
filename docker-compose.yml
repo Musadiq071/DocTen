@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   docten-api:
     build:
@@ -7,13 +5,95 @@ services:
       dockerfile: Dockerfile
     image: docten:latest
     container_name: docten_prod_service
+    command: >
+      gunicorn
+      --bind 0.0.0.0:5000
+      --workers 3
+      --threads 2
+      --timeout 120
+      run:app
     ports:
       - "5000:5000"
     environment:
-      - FLASK_ENV=production
+      REDIS_URL: redis://docten-redis:6379/0
+      PYTHONPATH: /app
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 350M
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5000/api/v1/health"]
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:5000/', timeout=3)"
+        ]
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 10s
+    depends_on:
+      docten-redis:
+        condition: service_healthy
+
+  docten-redis:
+    image: redis:7-alpine
+    container_name: docten_redis_broker
+    ports:
+      - "127.0.0.1:6379:6379"
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 100M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  docten-worker-fast:
+    image: docten:latest
+    container_name: docten_celery_fast_worker
+    command: >
+      celery
+      -A make_celery.celery_app
+      worker
+      --loglevel=info
+      -Q fast_lane,medium_lane
+      --concurrency=2
+    environment:
+      REDIS_URL: redis://docten-redis:6379/0
+      PYTHONPATH: /app
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+    depends_on:
+      docten-redis:
+        condition: service_healthy
+
+  docten-worker-bulk:
+    image: docten:latest
+    container_name: docten_celery_bulk_worker
+    command: >
+      celery
+      -A make_celery.celery_app
+      worker
+      --loglevel=info
+      -Q bulk_lane
+      --concurrency=1
+    environment:
+      REDIS_URL: redis://docten-redis:6379/0
+      PYTHONPATH: /app
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+    depends_on:
+      docten-redis:
+        condition: service_healthy

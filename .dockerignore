@@ -1,0 +1,17 @@
+.git/
+venv/
+env/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.env
+.vscode/
+.idea/
+*.pdf
+*.zip
+celerybeat-schedule
+celerybeat.pid
+docker-compose.override.yml
