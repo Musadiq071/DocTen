@@ -1,7 +1,20 @@
+# Web
 Flask==3.0.3
-pydantic==2.13.4
-pydantic[email]==2.13.4
-xhtml2pdf==0.2.16
-jinja2==3.1.4
 gunicorn==22.0.0
 flasgger==0.9.7.1
+
+# Background processing
+celery==5.4.0
+redis==5.0.1
+
+# Validation
+pydantic==2.13.4
+email-validator==2.1.1
+
+# File processing
+pandas==3.0.3
+openpyxl==3.1.5
+
+# PDF generation
+Jinja2==3.1.4
+xhtml2pdf==0.2.16

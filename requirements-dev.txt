@@ -1,0 +1,11 @@
+# ==============================================================================
+# DEVELOPMENT & CI/CD TESTING DEPENDENCIES
+# ==============================================================================
+
+# Inherit all production-level dependencies
+-r requirements.txt
+
+# Testing Frameworks & Coverage Analysis
+# ------------------------------------------------------------------------------
+pytest==9.1.1
+pytest-cov==5.0.0  # Generates code-coverage reports for CI/CD gates
