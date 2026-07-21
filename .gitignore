@@ -14,3 +14,25 @@ env/
 .DS_Store
 .vscode/
 .idea/
+
+# Celery state and worker outputs
+celerybeat-schedule
+celerybeat.pid
+
+# Pytest and testing caches
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local Docker / environment overrides
+docker-compose.override.yml
+
+# OS generated thumbnails
+Thumbs.db
+# Local benchmark data
+docten_*_rows.csv
+
+# Generated archives
+*.zip
+#Test pdfs 
+800_rows.py
