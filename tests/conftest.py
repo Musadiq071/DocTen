@@ -1,16 +1,24 @@
+"""Shared pytest fixtures for API tests."""
+
 import pytest
+
 from app import create_app
+
 
 @pytest.fixture
 def app():
-    """Create and configure a clean application instance for each test."""
-    app = create_app()
-    app.config.update({
+    """Create a Flask application configured for testing."""
+
+    application = create_app()
+    application.config.update({
         "TESTING": True,
     })
-    yield app
+
+    yield application
+
 
 @pytest.fixture
 def client(app):
-    """A test client for the app."""
+    """Provide a Flask test client."""
+
     return app.test_client()

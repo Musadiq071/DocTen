@@ -1,76 +1,159 @@
-import io
-import json
+"""API endpoint tests."""
 
-def test_generate_invoice_success(client):
-    """Test that valid inputs successfully trigger the asynchronous invoice task."""
-    payload = {
+import io
+from unittest.mock import Mock, patch
+
+
+def valid_invoice_payload() -> dict:
+    """Return a valid invoice request for reuse in tests."""
+
+    return {
         "invoice_id": "INV-2026-TEST",
         "business_name": "My Business Ltd",
-        "business_address": "123 Business Rd",
+        "business_address": "123 Business Road",
         "customer_name": "Test Company Ltd",
         "customer_email": "test@company.com",
+        "template_style": "standard",
+        "vat_rate": 0.0,
         "items": [
-            {"item_description": "Consulting Services", "quantity": 10, "unit_price": 150.00}
-        ]
+            {
+                "item_description": "Consulting Services",
+                "quantity": 10,
+                "unit_price": 150.00,
+            }
+        ],
     }
+
+
+@patch("app.routes.compile_pdf_task.delay")
+def test_generate_invoice_success(mock_delay, client):
+    """A valid invoice should dispatch a Celery task."""
+
+    mock_delay.return_value = Mock(id="single-job-123")
+
     response = client.post(
-        '/api/v1/generate-invoice',
-        data=json.dumps(payload),
-        content_type='application/json'
+        "/api/v1/generate-invoice",
+        json=valid_invoice_payload(),
     )
-    
-    # Asynchronous task dispatch returns 202 Accepted
-    assert response.status_code in [200, 202]
-    data = response.get_json()
-    assert data is not None
+
+    assert response.status_code == 202
+    assert response.get_json() == {
+        "job_id": "single-job-123",
+        "state": "PENDING",
+        "status_url": (
+            "/api/v1/invoices/status/single-job-123"
+        ),
+    }
+
+    expected_task_payload = valid_invoice_payload()
+    expected_task_payload["vat_number"] = None
+
+    mock_delay.assert_called_once_with(
+        expected_task_payload
+    )
 
 
 def test_generate_invoice_validation_failure(client):
-    """Test that invalid fields are caught by Pydantic validation."""
-    payload = {
-        "invoice_id": "INV-SHORT",
-        "customer_name": "Test Company",
-        "customer_email": "invalid-email-format",  # Bad email
-        "items": [
-            {"item_description": "Negative Price", "quantity": 1, "unit_price": -10.00}  # Bad price
-        ]
-    }
+    """Invalid invoice data should return validation details."""
+
+    payload = valid_invoice_payload()
+    payload["customer_email"] = "invalid-email-format"
+    payload["items"][0]["unit_price"] = -10.00
+
     response = client.post(
-        '/api/v1/generate-invoice',
-        data=json.dumps(payload),
-        content_type='application/json'
+        "/api/v1/generate-invoice",
+        json=payload,
     )
-    
+
     assert response.status_code == 422
-    data = response.get_json()
-    if isinstance(data, list):
-        assert len(data) > 0
-    else:
-        assert "error" in data or "detail" in data
+
+    response_data = response.get_json()
+
+    assert "error" in response_data
+    assert len(response_data["error"]) > 0
 
 
-def test_generate_from_file_missing_payload(client):
-    """Test that submitting the file upload endpoint without a file returns an error."""
-    response = client.post('/api/v1/generate-from-file', data={})
-    assert response.status_code in [400, 422, 500]
+def test_generate_from_file_requires_client_id(client):
+    """Bulk uploads should require a client identifier."""
 
-
-def test_generate_from_file_valid_csv(client):
-    """Test uploading a valid CSV payload initiates processing on the correct route."""
-    csv_content = (
-        "invoice_id,customer_name,customer_email,item_description,quantity,unit_price,vat_rate,template_style\n"
-        "INV-001,Acme Corp,test@acme.com,Widget A,2,50.0,23.0,standard\n"
-    )
-    data = {
-        'file': (io.BytesIO(csv_content.encode('utf-8')), 'test_batch.csv')
-    }
-    
     response = client.post(
-        '/api/v1/generate-from-file',
-        data=data,
-        content_type='multipart/form-data'
+        "/api/v1/generate-from-file",
+        data={},
     )
-    
-    # If your route expects a specific key like 'file', this will now pass. 
-    # If it returned 400, check your routes.py file for the exact form request key (e.g. request.files['file'] vs request.files['invoice_file'])
-    assert response.status_code in [200, 202, 400]
+
+    assert response.status_code == 400
+    assert response.get_json() == {
+        "error": "Missing X-Client-ID header",
+    }
+
+
+def test_generate_from_file_requires_file(client):
+    """Bulk uploads should require a spreadsheet file."""
+
+    response = client.post(
+        "/api/v1/generate-from-file",
+        headers={"X-Client-ID": "test-client"},
+        data={},
+    )
+
+    assert response.status_code == 400
+    assert response.get_json() == {
+        "error": "Missing file in request form payload",
+    }
+
+
+@patch("app.routes.process_bulk_file_orchestrator.delay")
+@patch("app.routes.redis_client.setex")
+@patch("app.routes.redis_client.get")
+def test_generate_from_file_valid_csv(
+    mock_redis_get,
+    mock_redis_setex,
+    mock_delay,
+    client,
+):
+    """A valid CSV should dispatch a bulk Celery task."""
+
+    mock_redis_get.return_value = None
+    mock_delay.return_value = Mock(id="bulk-job-123")
+
+    csv_content = (
+        "invoice_id,customer_name,customer_email,"
+        "business_name,business_address,vat_number,"
+        "vat_rate,item_description,quantity,unit_price,"
+        "template_style\n"
+        "INV-001,Acme Corp,test@acme.com,"
+        "My Business Ltd,123 Business Road,,"
+        "0.0,Widget A,2,50.0,standard\n"
+    )
+
+    response = client.post(
+        "/api/v1/generate-from-file",
+        headers={"X-Client-ID": "test-client"},
+        data={
+            "file": (
+                io.BytesIO(csv_content.encode("utf-8")),
+                "test_batch.csv",
+            )
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 202
+    assert response.get_json() == {
+        "job_id": "bulk-job-123",
+        "batch_job_id": "bulk-job-123",
+        "state": "PENDING",
+        "status_url": (
+            "/api/v1/invoices/status/bulk-job-123"
+        ),
+    }
+
+    mock_redis_get.assert_called_once_with(
+        "job:test-client"
+    )
+    mock_redis_setex.assert_called_once_with(
+        "job:test-client",
+        3600,
+        "bulk-job-123",
+    )
+    mock_delay.assert_called_once()
