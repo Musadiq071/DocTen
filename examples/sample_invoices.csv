@@ -1,0 +1,4 @@
+invoice_id,customer_name,customer_email,business_name,business_address,vat_number,vat_rate,item_description,quantity,unit_price,template_style
+INV-001,Acme Corp,billing@acme.example,Example Ltd,Dublin,,0,Consulting,2,150.00,standard
+INV-001,Acme Corp,billing@acme.example,Example Ltd,Dublin,,0,Support,1,75.00,standard
+INV-002,Northwind Ltd,accounts@northwind.example,Example Ltd,Dublin,IE1234567FA,23,Development,4,200.00,vat_invoice

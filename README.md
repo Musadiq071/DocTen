@@ -289,6 +289,7 @@ INV-002,Northwind Ltd,accounts@northwind.example,Example Ltd,Dublin,IE1234567FA,
 
 This example produces two PDFs because the first two rows belong to the same invoice.
 
+A ready-to-use example is available at [`examples/sample_invoices.csv`](examples/sample_invoices.csv).
 ## Check Job Progress
 
 Use the job ID returned by the submission endpoint:
@@ -493,6 +494,8 @@ DocTen/
 │   ├── routes.py
 │   ├── schemas.py
 │   └── validators.py
+├── examples/
+│   └── sample_invoices.csv
 ├── tests/
 │   ├── __init__.py
 │   ├── conftest.py
@@ -507,7 +510,6 @@ DocTen/
 ├── run.py
 └── tasks.py
 ```
-
 ## Operational Behavior
 
 ### Browser job recovery
