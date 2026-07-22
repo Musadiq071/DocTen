@@ -54,6 +54,7 @@ def get_user_layout_theme(style_choice: str) -> dict[str, str]:
     bind=True,
     name="tasks.compile_pdf_task",
     queue="fast_lane",
+    resultrepr_maxsize=128,
 )
 def compile_pdf_task(self, invoice_data: dict) -> dict:
     """Generate one invoice and return its Base64-encoded PDF."""
@@ -133,6 +134,7 @@ def compile_pdf_task(self, invoice_data: dict) -> dict:
     bind=True,
     name="tasks.process_bulk_file_orchestrator",
     queue="bulk_lane",
+    resultrepr_maxsize=128,
 )
 def process_bulk_file_orchestrator(
     self,
