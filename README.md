@@ -516,6 +516,7 @@ DocTen/
 ├── Dockerfile
 ├── README.md
 ├── docker-compose.yml
+├── LICENSE
 ├── make_celery.py
 ├── requirements-dev.txt
 ├── requirements.txt
@@ -665,3 +666,6 @@ Before submitting a change:
 
 5. Explain what changed and why.
 
+## License
+
+DocTen is available under the [MIT License](LICENSE).
