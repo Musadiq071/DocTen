@@ -632,7 +632,7 @@ Confirm that port `5000` is available.
 
 ## Roadmap
 
-- Add GitHub Actions continuous integration
+- Add Docker-based integration testing to CI
 - Expand job status, download, and failure-path tests
 - Add authenticated job ownership
 - Add API rate limiting
