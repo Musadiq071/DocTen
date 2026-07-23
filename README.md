@@ -6,6 +6,10 @@ It accepts invoice data as JSON, CSV, or XLSX and converts it into downloadable 
 
 DocTen includes both a browser interface and a REST API. It is also shared as a practical reference for developers learning how asynchronous document-processing systems work.
 
+## Demo
+
+![DocTen asynchronous invoice-generation demo](docs/images/docten-demo.gif)
+
 ## Features
 
 - Generate individual invoices from JSON
@@ -486,6 +490,9 @@ Unit-style API tests and Docker verification serve different purposes: the tests
 
 ```text
 DocTen/
+├── .github/
+│   └── workflows/
+│       └── tests.yml
 ├── app/
 │   ├── templates/
 │   │   ├── index.html
@@ -494,6 +501,9 @@ DocTen/
 │   ├── routes.py
 │   ├── schemas.py
 │   └── validators.py
+├── docs/
+│   └── images/
+│       └── docten-demo.gif
 ├── examples/
 │   └── sample_invoices.csv
 ├── tests/
@@ -503,10 +513,11 @@ DocTen/
 ├── .dockerignore
 ├── .gitignore
 ├── Dockerfile
+├── README.md
 ├── docker-compose.yml
 ├── make_celery.py
-├── requirements.txt
 ├── requirements-dev.txt
+├── requirements.txt
 ├── run.py
 └── tasks.py
 ```
