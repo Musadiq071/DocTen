@@ -1,5 +1,7 @@
 # DocTen
 
+[![API Tests](https://github.com/Musadiq071/DocTen/actions/workflows/tests.yml/badge.svg)](https://github.com/Musadiq071/DocTen/actions/workflows/tests.yml)
+
 DocTen is an asynchronous invoice-generation service built with Flask, Celery, Redis, and Docker.
 
 It accepts invoice data as JSON, CSV, or XLSX and converts it into downloadable PDF documents. Bulk uploads run in background workers, allowing the API to remain responsive while thousands of rows are processed.
@@ -110,10 +112,9 @@ The request lifecycle is:
 
 ### 1. Clone the repository
 
-Replace the example URL with the real repository URL after publishing DocTen:
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/DocTen.git
+git clone https://github.com/Musadiq071/DocTen.git
 cd DocTen
 ```
 
@@ -664,6 +665,3 @@ Before submitting a change:
 
 5. Explain what changed and why.
 
-## License
-
-A license has not been selected yet. Until a license is added, all rights are reserved.
