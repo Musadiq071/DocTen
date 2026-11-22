@@ -1,21 +1,12 @@
-"""
-Application Factory
-Initializes the Flask application, configures global tools,
-and registers blueprints.
-"""
-
+# Application Configuration
 from flasgger import Swagger
 from flask import Flask, jsonify
 
-from app.routes import pdf_bp
-
-
 def create_app() -> Flask:
     """Create and configure the Flask application."""
-
+    from app.routes import pdf_bp
     app = Flask(__name__)
 
-    # Reject oversized requests before loading them into memory.
     app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
     app.config["SWAGGER"] = {

@@ -36,3 +36,13 @@ docten_*_rows.csv
 *.zip
 #Test pdfs 
 800_rows.py
+
+# AWS credentials and private keys
+.aws/
+*.pem
+*.key
+*.p12
+
+# Local databases
+*.db
+*.sqlite3

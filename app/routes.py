@@ -1,18 +1,19 @@
-"""
-Routes Module
+"""Routes Module
 API endpoints for dispatching, status polling, and file downloads.
 """
 
 import base64
-import io
+import os
 
 from flask import (
     Blueprint,
     jsonify,
     render_template,
     request,
-    send_file,
     url_for,
+    redirect,
+    current_app,
+    g
 )
 from pydantic import ValidationError
 from redis import Redis
@@ -21,11 +22,18 @@ from app.schemas import InvoiceRequest
 from app.validators import validate_bulk_file
 from make_celery import celery_app
 from tasks import compile_pdf_task, process_bulk_file_orchestrator
+import boto3
+from app.security.auth import require_api_key
 
+import uuid
+
+from app.database import SessionLocal
+from app.models import Job
 
 pdf_bp = Blueprint("pdf", __name__)
 
-redis_client = Redis(host="docten-redis", port=6379, db=1)
+redis_url = os.environ["REDIS_URL"]
+redis_client = Redis.from_url(redis_url)
 
 
 @pdf_bp.route("/", methods=["GET"])
@@ -41,6 +49,7 @@ def index():
 
 
 @pdf_bp.route("/api/v1/generate-invoice", methods=["POST"])
+@require_api_key
 def generate_invoice():
     """
     Validates input and dispatches single PDF generation task.
@@ -77,24 +86,60 @@ def generate_invoice():
       422:
         description: Validation error
     """
-    try:
-        data = InvoiceRequest(**request.get_json())
-        task = compile_pdf_task.delay(data.model_dump())
+    payload = request.get_json(silent=True)
 
+    if not isinstance(payload, dict):
         return jsonify({
-            "job_id": task.id,
-            "state": "PENDING",
-            "status_url": url_for(
-                "pdf.get_task_status",
-                job_id=task.id,
-            ),
-        }), 202
+            "error": "A valid JSON object is required"
+        }), 400
 
+    try:
+        data = InvoiceRequest(**payload)
     except ValidationError as error:
         return jsonify({"error": error.errors()}), 422
 
+    # Generate a UUID shared by PostgreSQL and Celery.
+    job_id = uuid.uuid4()
+
+    # Record which authenticated client owns this job.
+    with SessionLocal.begin() as session:
+        session.add(
+            Job(
+                id=job_id,
+                client_id=g.client_id,
+                status="PENDING",
+            )
+        )
+
+    # Submit the invoice-processing task to Celery.
+    try:
+        compile_pdf_task.apply_async(
+            args=[data.model_dump()],
+            task_id=str(job_id),
+        )
+
+    except Exception:
+        with SessionLocal.begin() as session:
+            job = session.get(Job, job_id)
+
+            if job is not None:
+                job.status = "FAILURE"
+
+        return jsonify({
+            "error": "Unable to queue invoice job"
+        }), 503
+
+    return jsonify({
+        "job_id": str(job_id),
+        "state": "PENDING",
+        "status_url": url_for(
+            "pdf.get_task_status",
+            job_id=str(job_id),
+        ),
+    }), 202
 
 @pdf_bp.route("/api/v1/generate-from-file", methods=["POST"])
+@require_api_key
 def generate_from_file():
     """
     Ingests bulk files and dispatches the master orchestrator.
@@ -123,12 +168,8 @@ def generate_from_file():
       422:
         description: Schema or Pydantic validation error in row data
     """
-    client_id = request.headers.get("X-Client-ID")
 
-    if not client_id:
-        return jsonify({
-            "error": "Missing X-Client-ID header",
-        }), 400
+    client_id = str(g.client_id)
 
     file = request.files.get("file")
 
@@ -179,33 +220,48 @@ def generate_from_file():
         else "xlsx"
     )
 
-    task = process_bulk_file_orchestrator.delay(
-        file_b64,
-        file_type,
-    )
+    job_id =uuid.uuid4()
 
-    # Keep the active job reference for one hour.
-    redis_client.setex(
-        f"job:{client_id}",
-        3600,
-        task.id,
-    )
+    with SessionLocal.begin() as session:
+        session.add(
+            Job(
+                id = job_id,
+                client_id = g.client_id,
+                status = "PENDING",
+            )
+        )
+    try:
+        process_bulk_file_orchestrator.apply_async(
+            args=[file_b64, file_type],
+            task_id = str(job_id),
+        )
+    except Exception:
+        current_app.logger.exception("failed to queue bulk invoice job")
+        with SessionLocal.begin() as session:
+            job = session.get(Job, job_id)
+            if job is not None:
+                job.status="FAILURE"
+
+        return jsonify({
+            "error":"Unable to queue bulk job"
+        }),503
+
+    redis_client.setex(f"job:{client_id}", 3600, str(job_id))
 
     return jsonify({
-        "job_id": task.id,
-        "batch_job_id": task.id,
+        "job_id": str(job_id),
+        "batch_job_id": str(job_id),
         "state": "PENDING",
         "status_url": url_for(
             "pdf.get_task_status",
-            job_id=task.id,
+            job_id=str(job_id),
         ),
     }), 202
 
 
 @pdf_bp.route(
-    "/api/v1/invoices/status/<job_id>",
-    methods=["GET"],
-)
+    "/api/v1/invoices/status/<job_id>",methods=["GET"],)
+@require_api_key
 def get_task_status(job_id):
     """
     Returns polling status for front-end progress bars.
@@ -221,76 +277,52 @@ def get_task_status(job_id):
       200:
         description: Returns task status and progress
     """
-    result = celery_app.AsyncResult(job_id)
+    try:
+        parsed_job_id = uuid.UUID(job_id)
+    except ValueError:
+        return jsonify({"error": "Invalid job ID"}), 400
+
+    with SessionLocal() as session:
+        job = session.get(Job, parsed_job_id)
+
+        if job is None or job.client_id != g.client_id:
+            return jsonify({"error": "Job not found"}), 404
+
+        job_status = job.status
+        object_key = job.object_key
 
     progress = 0
 
-    if (
-        result.state == "PROGRESS"
-        and isinstance(result.info, dict)
-    ):
-        progress = result.info.get("percentage", 0)
-    elif result.ready():
+    if job_status == "SUCCESS":
         progress = 100
+    elif job_status == "PENDING":
+        task = celery_app.AsyncResult(job_id)
+
+        if task.state == "PROGRESS" and isinstance(task.info, dict):
+            progress = task.info.get("percentage", 0)
 
     response = {
         "job_id": job_id,
-        "state": result.state,
+        "state": job_status,
         "progress": progress,
         "download_url": (
-            url_for(
-                "pdf.download_batch_result",
-                job_id=job_id,
-            )
-            if result.state == "SUCCESS"
+            url_for("pdf.download_batch_result", job_id=job_id)
+            if job_status == "SUCCESS" and object_key
             else None
         ),
     }
 
-    if (
-        result.state == "SUCCESS"
-        and isinstance(result.result, dict)
-    ):
-        if "zip_data" in result.result:
-            response.update({
-                "result_type": "zip",
-                "successful_count": result.result.get(
-                    "successful_count",
-                    0,
-                ),
-                "failed_count": result.result.get(
-                    "failed_count",
-                    0,
-                ),
-                "total_records": result.result.get(
-                    "total_records",
-                    0,
-                ),
-            })
-
-        elif "pdf_data" in result.result:
-            response.update({
-                "result_type": "pdf",
-                "invoice_id": result.result.get(
-                    "invoice_id"
-                ),
-            })
-
-    if result.state == "FAILURE":
-        response["message"] = (
-            "The invoice job failed during processing."
-        )
+    if job_status == "FAILURE":
+        response["message"] = "Invoice generation failed."
 
     return jsonify(response)
 
-
 @pdf_bp.route(
-    "/api/v1/invoices/download/<job_id>",
-    methods=["GET"],
-)
+    "/api/v1/invoices/download/<job_id>",methods=["GET"],)
+@require_api_key
 def download_batch_result(job_id):
     """
-    Downloads the completed PDF or ZIP file.
+    Redirect to a temporary S3 download URL for a completed PDF or ZIP.
     ---
     tags:
       - Invoices
@@ -300,53 +332,51 @@ def download_batch_result(job_id):
         type: string
         required: true
     responses:
-      200:
-        description: PDF or ZIP file stream
+      302:
+        description: Redirect to a temporary S3 download URL
+      202:
+        description: Document is still processing
       404:
-        description: Job not ready or failed
+        description: Document not found
+      500:
+        description: Document generation failed
     """
-    result = celery_app.AsyncResult(job_id)
 
-    if not result.ready() or not result.successful():
-        return jsonify({
-            "error": "Job not found, failed, or still processing",
-        }), 404
+    try:
+        parsed_job_id = uuid.UUID(job_id)
+    except ValueError:
+        return jsonify({"error": "Invalid job ID"}), 400
 
-    result_data = result.result
+    with SessionLocal() as session:
+        job = session.get(Job, parsed_job_id)
 
-    if not result_data:
-        return jsonify({
-            "error": "No data found for this job",
-        }), 404
+        if job is None or job.client_id != g.client_id:
+            return jsonify({"error": "Job not found"}), 404
 
-    if "pdf_data" in result_data:
-        pdf_bytes = base64.b64decode(
-            result_data["pdf_data"]
-        )
-        invoice_id = result_data.get(
-            "invoice_id",
-            job_id,
-        )
+        job_status = job.status
+        object_key = job.object_key
 
-        return send_file(
-            io.BytesIO(pdf_bytes),
-            mimetype="application/pdf",
-            as_attachment=True,
-            download_name=f"invoice_{invoice_id}.pdf",
-        )
+    if job_status == "FAILURE":
+        return jsonify({"error": "Document generation failed"}), 500
 
-    if "zip_data" in result_data:
-        zip_bytes = base64.b64decode(
-            result_data["zip_data"]
-        )
+    if job_status != "SUCCESS":
+        return jsonify({"error": "Document is not ready"}), 202
 
-        return send_file(
-            io.BytesIO(zip_bytes),
-            mimetype="application/zip",
-            as_attachment=True,
-            download_name=f"invoices_{job_id}.zip",
-        )
+    if not object_key:
+        return jsonify({"error": "Document not found"}), 404
 
-    return jsonify({
-        "error": "Unsupported task output structure",
-    }), 400
+    s3_client = boto3.client(
+        "s3",
+        region_name=os.environ["AWS_REGION"],
+    )
+
+    download_url = s3_client.generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": os.environ["S3_BUCKET_NAME"],
+            "Key": object_key,
+        },
+        ExpiresIn=300,
+    )
+
+    return redirect(download_url)

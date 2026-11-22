@@ -1,9 +1,11 @@
-"""Celery tasks for invoice generation and bulk ZIP processing."""
-
 import base64
 import io
 import logging
+from datetime import datetime, timezone
 import time
+from sqlalchemy import update
+from app.database import SessionLocal
+from app.models import Job
 import zipfile
 from pathlib import Path
 
@@ -12,16 +14,24 @@ from celery import group
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from werkzeug.utils import secure_filename
 from xhtml2pdf import pisa
-
-
 from make_celery import celery_app
 
+from app.services.s3_storage import upload_file
+import boto3
+import os
 logger = logging.getLogger(__name__)
 
 MAX_ROW_LIMIT = 20_000
 TEMPLATES_DIRECTORY = Path(__file__).resolve().parent / "app" / "templates"
 BULK_TASK_TIMEOUT_SECONDS = 1_800
 
+def mark_job_failed(job_id):
+    with SessionLocal.begin() as session:
+        session.execute(update(Job).where(Job.id == job_id).values(
+                status="FAILURE",
+                completed_at=datetime.now(timezone.utc),
+            )
+        )
 
 template_environment = Environment(
     loader=FileSystemLoader(TEMPLATES_DIRECTORY),
@@ -56,9 +66,9 @@ def get_user_layout_theme(style_choice: str) -> dict[str, str]:
     queue="fast_lane",
     resultrepr_maxsize=128,
 )
-def compile_pdf_task(self, invoice_data: dict) -> dict:
-    """Generate one invoice and return its Base64-encoded PDF."""
-
+def compile_pdf_task(self, invoice_data: dict,
+                     standalone:bool = True,) -> dict:
+    """Generate one invoice,upload it to S3, and return its object key."""
     invoice_id = invoice_data.get("invoice_id", "UNKNOWN")
 
     try:
@@ -117,16 +127,36 @@ def compile_pdf_task(self, invoice_data: dict) -> dict:
         if pdf_status.err:
             raise RuntimeError("The PDF rendering engine could not create the invoice.")
 
+        object_key = f"invoices/{self.request.id}.pdf"
+
+        upload_file(
+            file_bytes=pdf_buffer.getvalue(),
+            object_key=object_key,
+        )
+        if standalone:
+            with SessionLocal.begin() as session:
+                session.execute(
+                    update(Job)
+                    .where(Job.id == self.request.id)
+                    .values(
+                        status="SUCCESS",
+                        object_key=object_key,
+                        completed_at=datetime.now(timezone.utc),
+                    )
+                )
+
         return {
             "status": "SUCCESS",
             "invoice_id": invoice_id,
-            "pdf_data": base64.b64encode(
-                pdf_buffer.getvalue()
-            ).decode("utf-8"),
+            "object_key": object_key,
         }
 
     except Exception:
         logger.exception("Failed to generate invoice %s", invoice_id)
+
+        if standalone:
+            mark_job_failed(self.request.id)
+
         raise
 
 
@@ -139,182 +169,214 @@ def compile_pdf_task(self, invoice_data: dict) -> dict:
 def process_bulk_file_orchestrator(
     self,
     file_b64: str,
-    file_type: str,
-) -> dict:
+    file_type: str, ) -> dict:
     """Generate invoices from a spreadsheet and package them as a ZIP."""
 
-    raw_bytes = base64.b64decode(file_b64, validate=True)
-    file_buffer = io.BytesIO(raw_bytes)
+    try:
+        raw_bytes = base64.b64decode(file_b64, validate=True)
 
-    if file_type == "csv":
-        dataframe = pd.read_csv(file_buffer)
-    elif file_type == "xlsx":
-        dataframe = pd.read_excel(file_buffer)
-    else:
-        raise ValueError(f"Unsupported bulk file type: {file_type}")
 
-    row_count = len(dataframe)
+        file_buffer = io.BytesIO(raw_bytes)
 
-    if row_count > MAX_ROW_LIMIT:
-        raise ValueError(
-            f"File exceeds the maximum limit of {MAX_ROW_LIMIT} rows."
-        )
+        if file_type == "csv":
+            dataframe = pd.read_csv(file_buffer)
+        elif file_type == "xlsx":
+            dataframe = pd.read_excel(file_buffer)
+        else:
+            raise ValueError(f"Unsupported bulk file type: {file_type}")
 
-    # PDF tasks must run on a different worker from the blocking orchestrator.
-    target_queue = "fast_lane" if row_count <= 800 else "medium_lane"
+        row_count = len(dataframe)
 
-    grouped_invoices = dataframe.groupby(
-        ["invoice_id", "customer_name", "customer_email"]
-    )
-    task_signatures = []
-
-    for (
-        invoice_id,
-        customer_name,
-        customer_email,
-    ), group_data in grouped_invoices:
-        first_row = group_data.iloc[0]
-
-        vat_number = (
-            first_row["vat_number"]
-            if "vat_number" in group_data.columns
-            and pd.notna(first_row["vat_number"])
-            else None
-        )
-        template_style = (
-            str(first_row["template_style"])
-            if "template_style" in group_data.columns
-            and pd.notna(first_row["template_style"])
-            else "standard"
-        )
-        vat_rate = (
-            float(first_row["vat_rate"])
-            if "vat_rate" in group_data.columns
-            and pd.notna(first_row["vat_rate"])
-            else 0.0
-        )
-
-        items = []
-
-        for _, row in group_data.iterrows():
-            items.append(
-                {
-                    "item_description": (
-                        str(row["item_description"])
-                        if "item_description" in row
-                        and pd.notna(row["item_description"])
-                        else "Service Item"
-                    ),
-                    "quantity": (
-                        int(row["quantity"])
-                        if "quantity" in row
-                        and pd.notna(row["quantity"])
-                        else 1
-                    ),
-                    "unit_price": (
-                        float(row["unit_price"])
-                        if "unit_price" in row
-                        and pd.notna(row["unit_price"])
-                        else 0.0
-                    ),
-                }
+        if row_count > MAX_ROW_LIMIT:
+            raise ValueError(
+                f"File exceeds the maximum limit of {MAX_ROW_LIMIT} rows."
             )
 
-        invoice_data = {
-            "invoice_id": str(invoice_id),
-            "customer_name": str(customer_name),
-            "customer_email": str(customer_email),
-            "business_name": str(first_row.get("business_name", "")),
-            "business_address": str(
-                first_row.get("business_address", "")
-            ),
-            "vat_number": vat_number,
-            "template_style": template_style,
-            "vat_rate": vat_rate,
-            "items": items,
-        }
+        target_queue = "fast_lane" if row_count <= 800 else "medium_lane"
 
-        task_signatures.append(
-            compile_pdf_task.s(invoice_data).set(queue=target_queue)
+        grouped_invoices = dataframe.groupby(
+            ["invoice_id", "customer_name", "customer_email"]
         )
+        task_signatures = []
 
-    if not task_signatures:
-        raise ValueError("The uploaded file contains no invoice records.")
+        for (
+            invoice_id,
+            customer_name,
+            customer_email,
+        ), group_data in grouped_invoices:
+            first_row = group_data.iloc[0]
 
-    job_group = group(task_signatures).apply_async()
-    total_tasks = len(task_signatures)
-    polling_started_at = time.monotonic()
-
-    while not job_group.ready():
-        if (
-            time.monotonic() - polling_started_at
-            > BULK_TASK_TIMEOUT_SECONDS
-        ):
-            raise TimeoutError(
-                "Bulk invoice generation exceeded the 30-minute limit."
+            vat_number = (
+                first_row["vat_number"]
+                if "vat_number" in group_data.columns
+                and pd.notna(first_row["vat_number"])
+                else None
+            )
+            template_style = (
+                str(first_row["template_style"])
+                if "template_style" in group_data.columns
+                and pd.notna(first_row["template_style"])
+                else "standard"
+            )
+            vat_rate = (
+                float(first_row["vat_rate"])
+                if "vat_rate" in group_data.columns
+                and pd.notna(first_row["vat_rate"])
+                else 0.0
             )
 
-        completed_tasks = job_group.completed_count()
-        progress = int(
-            30 + ((completed_tasks / total_tasks) * 60)
-        )
+            items = []
 
-        self.update_state(
-            state="PROGRESS",
-            meta={
-                "step": "Compiling documents",
-                "percentage": progress,
-            },
-        )
-        time.sleep(1)
+            for _, row in group_data.iterrows():
+                items.append(
+                    {
+                        "item_description": (
+                            str(row["item_description"])
+                            if "item_description" in row
+                            and pd.notna(row["item_description"])
+                            else "Service Item"
+                        ),
+                        "quantity": (
+                            int(row["quantity"])
+                            if "quantity" in row
+                            and pd.notna(row["quantity"])
+                            else 1
+                        ),
+                        "unit_price": (
+                            float(row["unit_price"])
+                            if "unit_price" in row
+                            and pd.notna(row["unit_price"])
+                            else 0.0
+                        ),
+                    }
+                )
 
-    zip_buffer = io.BytesIO()
-    successful_count = 0
-    failed_count = 0
-    used_filenames: set[str] = set()
+            invoice_data = {
+                "invoice_id": str(invoice_id),
+                "customer_name": str(customer_name),
+                "customer_email": str(customer_email),
+                "business_name": str(first_row.get("business_name", "")),
+                "business_address": str(
+                    first_row.get("business_address", "")
+                ),
+                "vat_number": vat_number,
+                "template_style": template_style,
+                "vat_rate": vat_rate,
+                "items": items,
+            }
 
-    with zipfile.ZipFile(
-        zip_buffer,
-        mode="w",
-        compression=zipfile.ZIP_DEFLATED,
-    ) as zip_file:
-        for task_result in job_group.results:
-            result = task_result.result
+            task_signatures.append(
+                compile_pdf_task.s(invoice_data, standalone=False).set(queue=target_queue)
+            )
 
+        if not task_signatures:
+            raise ValueError("The uploaded file contains no invoice records.")
+
+        job_group = group(task_signatures).apply_async()
+        total_tasks = len(task_signatures)
+        polling_started_at = time.monotonic()
+
+        while not job_group.ready():
             if (
-                isinstance(result, dict)
-                and result.get("status") == "SUCCESS"
+                time.monotonic() - polling_started_at
+                > BULK_TASK_TIMEOUT_SECONDS
             ):
-                pdf_bytes = base64.b64decode(
-                    result["pdf_data"],
-                    validate=True,
+                raise TimeoutError(
+                    "Bulk invoice generation exceeded the 30-minute limit."
                 )
 
-                safe_invoice_id = (
-                    secure_filename(str(result["invoice_id"]))
-                    or "UNKNOWN"
-                )
-                filename = f"invoice_{safe_invoice_id}.pdf"
+            completed_tasks = job_group.completed_count()
+            progress = int(
+                30 + ((completed_tasks / total_tasks) * 60)
+            )
 
-                suffix = 2
-                while filename in used_filenames:
-                    filename = (
-                        f"invoice_{safe_invoice_id}_{suffix}.pdf"
+            self.update_state(
+                state="PROGRESS",
+                meta={
+                    "step": "Compiling documents",
+                    "percentage": progress,
+                },
+            )
+            time.sleep(1)
+
+        zip_buffer = io.BytesIO()
+        successful_count = 0
+        failed_count = 0
+        used_filenames: set[str] = set()
+
+        with zipfile.ZipFile(
+            zip_buffer,
+            mode="w",
+            compression=zipfile.ZIP_DEFLATED,
+        ) as zip_file:
+            for task_result in job_group.results:
+                result = task_result.result
+
+                if (
+                    isinstance(result, dict)
+                    and result.get("status") == "SUCCESS"
+                ):
+                    s3_client = boto3.client(
+                        "s3",
+                        region_name=os.environ["AWS_REGION"],
                     )
-                    suffix += 1
+                    response = s3_client.get_object(
+                        Bucket=os.environ["S3_BUCKET_NAME"],
+                        Key=result["object_key"],
+                    )
+                    pdf_bytes = response["Body"].read()
 
-                used_filenames.add(filename)
-                zip_file.writestr(filename, pdf_bytes)
-                successful_count += 1
-            else:
-                failed_count += 1
+                    safe_invoice_id = (
+                        secure_filename(str(result["invoice_id"]))
+                        or "UNKNOWN"
+                    )
+                    filename = f"invoice_{safe_invoice_id}.pdf"
 
-    return {
-        "status": "BATCH_COMPLETE",
-        "total_records": total_tasks,
-        "successful_count": successful_count,
-        "failed_count": failed_count,
-        "zip_data": base64.b64encode(
-            zip_buffer.getvalue()
-        ).decode("utf-8"),
-    }
+                    suffix = 2
+                    while filename in used_filenames:
+                        filename = (
+                            f"invoice_{safe_invoice_id}_{suffix}.pdf"
+                        )
+                        suffix += 1
+
+                    used_filenames.add(filename)
+                    zip_file.writestr(filename, pdf_bytes)
+                    successful_count += 1
+                else:
+                    failed_count += 1
+
+        object_key = f"batches/{self.request.id}.zip"
+
+        upload_file(
+            file_bytes=zip_buffer.getvalue(),
+            object_key=object_key,
+        )
+
+        # Persist the completed job in PostgreSQL
+        with SessionLocal.begin() as session:
+            result = session.execute(
+                update(Job)
+                .where(Job.id == self.request.id)
+                .values(
+                    status="SUCCESS",
+                    object_key=object_key,
+                    completed_at=datetime.now(timezone.utc),
+                )
+            )
+
+            if result.rowcount != 1:
+                raise RuntimeError(
+                    f"Expected to update one job, updated {result.rowcount}"
+                )
+
+        return {
+            "status": "BATCH_COMPLETE",
+            "total_records": total_tasks,
+            "successful_count": successful_count,
+            "failed_count": failed_count,
+            "object_key": object_key,
+        }
+    except Exception:
+        logger.exception("Bulk invoice job failed: %s", self.request.id)
+        mark_job_failed(self.request.id)
+        raise

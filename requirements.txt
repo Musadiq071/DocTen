@@ -5,7 +5,7 @@ flasgger==0.9.7.1
 
 # Background processing
 celery==5.4.0
-redis==5.0.1
+redis==6.4.0
 
 # Validation
 pydantic==2.13.4
@@ -18,3 +18,14 @@ openpyxl==3.1.5
 # PDF generation
 Jinja2==3.1.4
 xhtml2pdf==0.2.16
+
+#AWS
+boto3==1.43.123
+
+
+#database models and migrations 
+SQLAlchemy==2.0.44
+#Database schema migrations
+alembic==1.17.2
+# postgres driver for python 
+psycopg[binary]==3.2.12

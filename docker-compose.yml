@@ -1,3 +1,4 @@
+
 services:
   docten-api:
     build:
@@ -5,6 +6,8 @@ services:
       dockerfile: Dockerfile
     image: docten:latest
     container_name: docten_prod_service
+    env_file:
+      - .env
     command: >
       gunicorn
       --bind 0.0.0.0:5000
@@ -13,10 +16,15 @@ services:
       --timeout 120
       run:app
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
       REDIS_URL: redis://docten-redis:6379/0
       PYTHONPATH: /app
+      AWS_PROFILE: docten
+      AWS_SHARED_CREDENTIALS_FILE: /aws/credentials
+      AWS_CONFIG_FILE: /aws/config
+    volumes:
+      - ${HOME}/.aws:/aws:ro
     restart: unless-stopped
     deploy:
       resources:
@@ -24,17 +32,17 @@ services:
           memory: 350M
     healthcheck:
       test:
-        [
-          "CMD",
-          "python",
-          "-c",
-          "import urllib.request; urllib.request.urlopen('http://localhost:5000/', timeout=3)"
-        ]
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5000/', timeout=3)"
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
     depends_on:
+      docten-postgres:
+        condition: service_healthy
       docten-redis:
         condition: service_healthy
 
@@ -49,7 +57,10 @@ services:
         limits:
           memory: 100M
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        - CMD
+        - redis-cli
+        - ping
       interval: 10s
       timeout: 5s
       retries: 5
@@ -57,6 +68,8 @@ services:
   docten-worker-fast:
     image: docten:latest
     container_name: docten_celery_fast_worker
+    env_file:
+      - .env
     command: >
       celery
       -A make_celery.celery_app
@@ -67,6 +80,11 @@ services:
     environment:
       REDIS_URL: redis://docten-redis:6379/0
       PYTHONPATH: /app
+      AWS_PROFILE: docten
+      AWS_SHARED_CREDENTIALS_FILE: /aws/credentials
+      AWS_CONFIG_FILE: /aws/config
+    volumes:
+      - ${HOME}/.aws:/aws:ro
     restart: unless-stopped
     deploy:
       resources:
@@ -79,6 +97,8 @@ services:
   docten-worker-bulk:
     image: docten:latest
     container_name: docten_celery_bulk_worker
+    env_file:
+      - .env
     command: >
       celery
       -A make_celery.celery_app
@@ -89,6 +109,11 @@ services:
     environment:
       REDIS_URL: redis://docten-redis:6379/0
       PYTHONPATH: /app
+      AWS_PROFILE: docten
+      AWS_SHARED_CREDENTIALS_FILE: /aws/credentials
+      AWS_CONFIG_FILE: /aws/config
+    volumes:
+      - ${HOME}/.aws:/aws:ro
     restart: unless-stopped
     deploy:
       resources:
@@ -97,3 +122,21 @@ services:
     depends_on:
       docten-redis:
         condition: service_healthy
+
+  docten-postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: docten
+      POSTGRES_USER: docten
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docten -d docten"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres_data:

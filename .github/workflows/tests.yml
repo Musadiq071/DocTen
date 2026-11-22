@@ -13,6 +13,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: docten
+          POSTGRES_PASSWORD: test_password
+          POSTGRES_DB: docten_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U docten -d docten_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://docten:test_password@localhost:5432/docten_test
+      API_KEY_PEPPER: github-actions-test-pepper
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -30,4 +49,4 @@ jobs:
           python -m pip install -r requirements-dev.txt
 
       - name: Run API tests
-        run: python -m pytest -q
+        run: python -m pytest -q -p no:cacheprovider

@@ -1,12 +1,17 @@
+
 """API endpoint tests."""
 
 import io
-from unittest.mock import Mock, patch
+import uuid
+from unittest.mock import patch
+
+from sqlalchemy import select
+
+from app.database import SessionLocal
+from app.models import Job
 
 
-def valid_invoice_payload() -> dict:
-    """Return a valid invoice request for reuse in tests."""
-
+def valid_invoice_payload():
     return {
         "invoice_id": "INV-2026-TEST",
         "business_name": "My Business Ltd",
@@ -25,97 +30,96 @@ def valid_invoice_payload() -> dict:
     }
 
 
-@patch("app.routes.compile_pdf_task.delay")
-def test_generate_invoice_success(mock_delay, client):
-    """A valid invoice should dispatch a Celery task."""
-
-    mock_delay.return_value = Mock(id="single-job-123")
-
+def test_generate_invoice_requires_authentication(client):
     response = client.post(
         "/api/v1/generate-invoice",
         json=valid_invoice_payload(),
     )
 
-    assert response.status_code == 202
-    assert response.get_json() == {
-        "job_id": "single-job-123",
-        "state": "PENDING",
-        "status_url": (
-            "/api/v1/invoices/status/single-job-123"
-        ),
-    }
+    assert response.status_code == 401
 
-    expected_task_payload = valid_invoice_payload()
-    expected_task_payload["vat_number"] = None
 
-    mock_delay.assert_called_once_with(
-        expected_task_payload
+@patch("app.routes.compile_pdf_task.apply_async")
+def test_generate_invoice_success(
+    mock_apply_async, client, auth_headers
+):
+    response = client.post(
+        "/api/v1/generate-invoice",
+        headers=auth_headers,
+        json=valid_invoice_payload(),
     )
 
+    assert response.status_code == 202
 
-def test_generate_invoice_validation_failure(client):
-    """Invalid invoice data should return validation details."""
+    data = response.get_json()
+    job_id = uuid.UUID(data["job_id"])
 
+    assert data["state"] == "PENDING"
+    assert data["status_url"] == (
+        f"/api/v1/invoices/status/{job_id}"
+    )
+
+    mock_apply_async.assert_called_once()
+
+    assert mock_apply_async.call_args.kwargs["task_id"] == str(
+        job_id
+    )
+
+    with SessionLocal() as session:
+        job = session.scalar(
+            select(Job).where(Job.id == job_id)
+        )
+
+        assert job is not None
+        assert job.status == "PENDING"
+        assert job.object_key is None
+
+
+def test_generate_invoice_validation_failure(
+    client, auth_headers
+):
     payload = valid_invoice_payload()
     payload["customer_email"] = "invalid-email-format"
     payload["items"][0]["unit_price"] = -10.00
 
     response = client.post(
         "/api/v1/generate-invoice",
+        headers=auth_headers,
         json=payload,
     )
 
     assert response.status_code == 422
-
-    response_data = response.get_json()
-
-    assert "error" in response_data
-    assert len(response_data["error"]) > 0
+    assert "error" in response.get_json()
 
 
-def test_generate_from_file_requires_client_id(client):
-    """Bulk uploads should require a client identifier."""
-
+def test_generate_from_file_requires_authentication(client):
     response = client.post(
         "/api/v1/generate-from-file",
         data={},
     )
 
-    assert response.status_code == 400
-    assert response.get_json() == {
-        "error": "Missing X-Client-ID header",
-    }
+    assert response.status_code == 401
 
 
-def test_generate_from_file_requires_file(client):
-    """Bulk uploads should require a spreadsheet file."""
-
-    response = client.post(
-        "/api/v1/generate-from-file",
-        headers={"X-Client-ID": "test-client"},
-        data={},
-    )
-
-    assert response.status_code == 400
-    assert response.get_json() == {
-        "error": "Missing file in request form payload",
-    }
-
-
-@patch("app.routes.process_bulk_file_orchestrator.delay")
-@patch("app.routes.redis_client.setex")
-@patch("app.routes.redis_client.get")
-def test_generate_from_file_valid_csv(
-    mock_redis_get,
-    mock_redis_setex,
-    mock_delay,
-    client,
+def test_generate_from_file_requires_file(
+    client, auth_headers
 ):
-    """A valid CSV should dispatch a bulk Celery task."""
+    response = client.post(
+        "/api/v1/generate-from-file",
+        headers=auth_headers,
+        data={},
+    )
 
-    mock_redis_get.return_value = None
-    mock_delay.return_value = Mock(id="bulk-job-123")
+    assert response.status_code == 400
+    assert response.get_json() == {
+        "error": "Missing file in request form payload"
+    }
 
+
+@patch("app.routes.process_bulk_file_orchestrator.apply_async")
+def test_generate_from_file_valid_csv(
+    mock_apply_async, client, auth_headers
+):
     csv_content = (
         "invoice_id,customer_name,customer_email,"
         "business_name,business_address,vat_number,"
@@ -128,7 +132,7 @@ def test_generate_from_file_valid_csv(
 
     response = client.post(
         "/api/v1/generate-from-file",
-        headers={"X-Client-ID": "test-client"},
+        headers=auth_headers,
         data={
             "file": (
                 io.BytesIO(csv_content.encode("utf-8")),
@@ -139,21 +143,87 @@ def test_generate_from_file_valid_csv(
     )
 
     assert response.status_code == 202
-    assert response.get_json() == {
-        "job_id": "bulk-job-123",
-        "batch_job_id": "bulk-job-123",
-        "state": "PENDING",
-        "status_url": (
-            "/api/v1/invoices/status/bulk-job-123"
-        ),
-    }
 
-    mock_redis_get.assert_called_once_with(
-        "job:test-client"
+    data = response.get_json()
+    job_id = uuid.UUID(data["job_id"])
+
+    assert data["batch_job_id"] == str(job_id)
+    assert data["state"] == "PENDING"
+
+    mock_apply_async.assert_called_once()
+
+    assert mock_apply_async.call_args.kwargs["task_id"] == str(
+        job_id
     )
-    mock_redis_setex.assert_called_once_with(
-        "job:test-client",
-        3600,
-        "bulk-job-123",
-    )
-    mock_delay.assert_called_once()
+
+    with SessionLocal() as session:
+        job = session.get(Job, job_id)
+
+        assert job is not None
+        assert job.status == "PENDING"
+
+def test_client_cannot_access_other_clients_job(client, auth_headers):
+    """A client must not access another clients job"""
+    
+    from app.models import Client, APIKey
+    from app.security.api_keys import hash_api_key
+    
+    #create client B with seperate client API key
+    
+    token_b = "dt_test_client_b_" + uuid.uuid4().hex
+    
+    with SessionLocal.begin() as session:
+        client_b = Client(name="Security Test Client B")
+        session.add(client_b)
+        session.flush()
+
+        client_b_id = client_b.id
+
+        session.add(
+            APIKey(
+                client_id=client_b_id,
+                name="Security Test Key B",
+                key_hash=hash_api_key(token_b),
+            )
+        )
+
+    try:
+        # Client A creates an invoice.
+        with patch("app.routes.compile_pdf_task.apply_async"):
+            response = client.post(
+                "/api/v1/generate-invoice",
+                headers=auth_headers,
+                json=valid_invoice_payload(),
+            )
+
+        assert response.status_code == 202
+        job_id = response.get_json()["job_id"]
+
+        # Client B attempts to access Client A's job.
+        headers_b = {
+            "Authorization": f"Bearer {token_b}"
+        }
+
+        status_response = client.get(
+            f"/api/v1/invoices/status/{job_id}",
+            headers=headers_b,
+        )
+
+        download_response = client.get(
+            f"/api/v1/invoices/download/{job_id}",
+            headers=headers_b,
+        )
+
+        assert status_response.status_code == 404
+        assert download_response.status_code == 404
+
+    finally:
+        # Remove Client B's test records.
+        with SessionLocal.begin() as session:
+            session.query(APIKey).filter(
+                APIKey.client_id == client_b_id
+            ).delete()
+
+            session.query(Client).filter(
+                Client.id == client_b_id
+            ).delete()
