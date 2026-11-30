@@ -28,9 +28,23 @@ jobs:
           --health-timeout 5s
           --health-retries 10
 
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
       DATABASE_URL: postgresql+psycopg://docten:test_password@localhost:5432/docten_test
       API_KEY_PEPPER: github-actions-test-pepper
+      REDIS_URL: redis://localhost:6379/0
+      SECRET_KEY: github-actions-test-secret
+      SESSION_COOKIE_SECURE: "false"
+      TRUST_PROXY: "false"
 
     steps:
       - name: Check out repository
