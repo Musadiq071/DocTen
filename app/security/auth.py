@@ -1,3 +1,7 @@
+import uuid
+from flask import session
+from app.models import User
+from app.security.csrf import validate_csrf_token
 from datetime import datetime, timezone
 from functools import wraps
 
@@ -43,6 +47,37 @@ def require_api_key(view):
                 return jsonify({"error": "API key expired"}), 401
 
             g.client_id = api_key.client_id
+
+        return view(*args, **kwargs)
+
+    return wrapper
+
+def require_auth(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+
+
+        if "Authorization" in request.headers:
+            return require_api_key(view)(*args, **kwargs)
+
+
+        user_id = session.get("user_id")
+
+        if not user_id:
+            return jsonify({"error": "Authentication required"}), 401
+
+        with SessionLocal() as db:
+            user = db.get(User, uuid.UUID(user_id))
+
+            if user is None or not user.is_active:
+                session.clear()
+                return jsonify({"error": "Invalid session"}), 401
+
+            g.client_id = user.client_id
+
+
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            validate_csrf_token()
 
         return view(*args, **kwargs)
 

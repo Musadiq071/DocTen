@@ -23,9 +23,14 @@ xhtml2pdf==0.2.16
 boto3==1.43.123
 
 
-#database models and migrations 
+#database models and migrations
 SQLAlchemy==2.0.44
 #Database schema migrations
 alembic==1.17.2
-# postgres driver for python 
+# postgres driver for python
 psycopg[binary]==3.2.12
+
+#browser authentication and sessions
+Flask-Session==0.8.0
+
+Flask-Limiter==3.12

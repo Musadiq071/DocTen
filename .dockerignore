@@ -15,3 +15,15 @@ htmlcov/
 celerybeat-schedule
 celerybeat.pid
 docker-compose.override.yml
+
+.aws/
+*.pem
+*.key
+*.p12
+.env.*
+benchmark_keys.json
+benchmark_results.json
+benchmark_*.csv
+test_*_invoices.csv
+*.db
+*.sqlite3

@@ -34,7 +34,7 @@ docten_*_rows.csv
 
 # Generated archives
 *.zip
-#Test pdfs 
+#Test pdfs
 800_rows.py
 
 # AWS credentials and private keys
@@ -46,3 +46,20 @@ docten_*_rows.csv
 # Local databases
 *.db
 *.sqlite3
+
+benchmark_keys.json
+
+## Generated benchmark artifacts
+benchmark_*.csv
+benchmark_results.json
+test_*_invoices.csv
+
+# Environment configuration
+.env.*
+!.env.example
+
+# Virtual environments
+.venv/
+
+# Test and application logs
+*.log

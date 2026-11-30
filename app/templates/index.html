@@ -3,20 +3,25 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <title>DocTen - PDF Document Workspace</title>
     <script src="https://cdn.tailwindcss.com"></script>
 </head>
 <body class="bg-gray-50 font-sans min-h-screen">
-
     <nav class="bg-slate-900 text-white py-4 px-6 shadow-md">
         <div class="max-w-6xl mx-auto flex justify-between items-center">
             <h1 class="text-xl font-bold tracking-wide">DocTen <span class="text-blue-400">Workspace</span></h1>
-            <span class="text-sm text-gray-400">Production v1.0</span>
+            <div class="flex items-center gap-4">
+                <span class="text-sm text-gray-400">Document processing</span>
+                <form method="POST" action="{{ url_for('auth.logout') }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button type="submit" class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-sm">Sign out</button>
+                </form>
+            </div>
         </div>
     </nav>
-
-    <main class="max-w-4xl mx-auto my-10 px-4">
-        
+    <main class="max-w-7xl mx-auto my-8 px-4 grid grid-cols-1 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-6">
+        <div>
         <div class="flex border-b border-gray-200 mb-8">
             <button id="formTabBtn" class="py-3 px-6 font-semibold text-blue-600 border-b-2 border-blue-600 focus:outline-none" onclick="switchTab('form')">
                 Interactive Form
@@ -25,16 +30,13 @@
                 Upload CSV / Excel
             </button>
         </div>
-
         <section id="formTab" class="bg-white rounded-lg shadow-sm border border-gray-100 p-6">
             <div class="flex justify-between items-center mb-4">
                 <h2 class="text-lg font-bold text-gray-800">Create Invoice / Statement Manually</h2>
-                <div id="formStatusZone" class="hidden text-sm font-medium text-blue-600 animate-pulse"></div>
-                <a id="formDownloadBtn" href="#" class="hidden bg-green-600 hover:bg-green-700 text-white text-sm font-semibold px-4 py-2 rounded">
-                    Download PDF
-                </a>
+                <div id="formStatusZone" class="hidden text-sm font-medium text-blue-600"></div>
             </div>
             <form id="invoiceForm" onsubmit="submitForm(event)" class="space-y-6">
+                <label class="block text-sm">Document name (optional)<input id="singleName" maxlength="150" class="block w-full border rounded p-2 mt-1" placeholder="e.g. November invoices"></label>
                 <!-- Row 1: Core Invoice Identifiers -->
                 <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
                     <div>
@@ -54,11 +56,9 @@
                         <select id="templateStyle" class="w-full border border-gray-200 rounded p-2 text-sm focus:ring-2 focus:ring-blue-500 outline-none bg-white">
                             <option value="standard">Standard Commercial Invoice</option>
                             <option value="vat_invoice">VAT Invoice</option>
-                            <option value="boss_bill">Weekly Local Service Bill</option>
-                        </select>
+                            <option value="boss_bill">Weekly Local Service Bill</option>                        </select>
                     </div>
                 </div>
-
                 <!-- Row 2: Schema Alignments (Business Profile & Tax Options) -->
                 <div class="grid grid-cols-1 md:grid-cols-4 gap-4 pt-2">
                     <div>
@@ -80,11 +80,9 @@
                         </div>
                     </div>
                 </div>
-
                 <!-- Line Items Section -->
                 <div>
-                    <h3 class="text-sm font-semibold text-gray-700 mb-2">Line Items</h3>
-                    <div id="itemsContainer" class="space-y-2">
+                    <h3 class="text-sm font-semibold text-gray-700 mb-2">Line Items</h3>                    <div id="itemsContainer" class="space-y-2">
                         <div class="item-row flex gap-2 items-center">
                             <input type="text" placeholder="Description (e.g., Monday-Friday Delivery)" required class="flex-grow border border-gray-200 rounded p-2 text-sm">
                             <input type="number" placeholder="Qty" min="1" required class="w-20 border border-gray-200 rounded p-2 text-sm text-center">
@@ -92,269 +90,220 @@
                             <button type="button" onclick="removeRow(this)" class="text-red-500 hover:text-red-700 font-bold px-2 text-lg">&times;</button>
                         </div>
                     </div>
-                    
                     <button type="button" onclick="addRow()" class="mt-3 text-sm text-blue-600 hover:text-blue-800 font-semibold">+ Add Line Item</button>
                 </div>
-
                 <div class="pt-4 border-t border-gray-100 flex justify-end">
                     <button type="submit" id="formSubmitBtn" class="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2.5 px-6 rounded text-sm shadow-sm transition">
-                        Compile & Download PDF
+                        Generate PDF
                     </button>
                 </div>
-
             </form>
         </section>
-
         <section id="uploadTab" class="bg-white rounded-lg shadow-sm border border-gray-100 p-6 hidden">
             <div class="flex justify-between items-center mb-2">
                 <h2 class="text-lg font-bold text-gray-800">Batch Process Spreadsheet</h2>
-                <div id="bulkStatusZone" class="hidden text-sm font-semibold text-slate-800 bg-slate-100 px-3 py-1 rounded-full animate-pulse"></div>
-                <a id="bulkDownloadBtn" href="#" class="hidden bg-green-600 hover:bg-green-700 text-white text-sm font-semibold px-4 py-2 rounded">
-                    Download ZIP
-                </a>
+                <div id="bulkStatusZone" class="hidden text-sm font-semibold text-slate-800 bg-slate-100 px-3 py-1 rounded-full"></div>
             </div>
             <p class="text-sm text-gray-500 mb-6">Upload a CSV or Excel (`.xlsx`) sheet. Make sure your sheet contains columns for: <strong>invoice_id, customer_name, customer_email, business_name, business_address, vat_number, vat_rate, item_description, quantity, unit_price</strong>.</p>
-            
             <form id="uploadForm" onsubmit="submitUpload(event)" class="space-y-6">
+                <label class="block text-sm">Document name (optional)<input id="bulkName" maxlength="150" class="block w-full border rounded p-2 mt-1" placeholder="e.g. November invoices"></label>
                 <div class="border-2 border-dashed border-gray-200 rounded-lg p-8 text-center bg-gray-50 hover:bg-gray-100 transition cursor-pointer relative">
                     <input type="file" id="spreadsheetFile" accept=".csv, .xlsx" required class="absolute inset-0 w-full h-full opacity-0 cursor-pointer">
                     <svg class="mx-auto h-12 w-12 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/></svg>
                     <p class="mt-2 text-sm text-gray-600">Drag and drop your spreadsheet here, or <span class="text-blue-600 font-medium">browse files</span></p>
                     <p class="text-xs text-gray-400 mt-1" id="fileNameDisplay">Supports CSV or XLSX up to 5MB</p>
                 </div>
-
                 <div class="flex justify-end">
                     <button type="submit" id="bulkSubmitBtn" class="bg-slate-900 hover:bg-slate-800 text-white font-semibold py-2.5 px-6 rounded text-sm shadow-sm transition">
-                        Parse File & Generate PDF
+                        Generate ZIP
                     </button>
                 </div>
             </form>
         </section>
-
+        </div>
+        <aside class="bg-white border rounded-lg p-5 self-start">
+            <h2 class="font-bold text-lg">Recent Documents</h2>
+            <p class="text-sm text-gray-500 mt-2">You can sign out while jobs run. Completed files are available for up to 72 hours.</p>
+            <p id="historyMessage" role="status" class="text-sm text-gray-500 my-3">Loading documents...</p>
+            <div id="historyList" class="divide-y max-h-[500px] overflow-y-auto pr-2"></div>
+        </aside>
     </main>
-
     <script>
-        // Resume an unfinished job after a page refresh.
-        document.addEventListener('DOMContentLoaded', () => {
-            const activeJobId = localStorage.getItem('active_job_id');
-            const activeContainer = localStorage.getItem('active_status_container');
-            const activeButton = localStorage.getItem('active_submit_button');
-
-            if (activeJobId && activeContainer && activeButton) {
-                switchTab(activeContainer === 'bulkStatusZone' ? 'upload' : 'form');
-                runAsyncPolling(activeJobId, activeContainer, activeButton);
-            }
-
-            const downloadUrl = localStorage.getItem('completed_download_url');
-            const downloadButtonId = localStorage.getItem('completed_download_button');
-
-            if (downloadUrl && downloadButtonId) {
-                const downloadButton = document.getElementById(downloadButtonId);
-                downloadButton.href = downloadUrl;
-                downloadButton.classList.remove('hidden');
-            }
-        });
-
-        document.getElementById('spreadsheetFile').addEventListener('change', function(e) {
-            const fileName = e.target.files[0] ? e.target.files[0].name : "Supports CSV or XLSX up to 5MB";
-            document.getElementById('fileNameDisplay').textContent = fileName;
-        });
+        const csrfToken = document.querySelector('meta[name="csrf-token"]').content;
+        const byId = id => document.getElementById(id);
+        let submitting = false;
+        let bulkActive = false;
+        let refreshing = false;
 
         function switchTab(tab) {
-            const formTab = document.getElementById('formTab');
-            const uploadTab = document.getElementById('uploadTab');
-            const formBtn = document.getElementById('formTabBtn');
-            const uploadBtn = document.getElementById('uploadTabBtn');
-
-            if (tab === 'form') {
-                formTab.classList.remove('hidden');
-                uploadTab.classList.add('hidden');
-                formBtn.className = "py-3 px-6 font-semibold text-blue-600 border-b-2 border-blue-600 focus:outline-none";
-                uploadBtn.className = "py-3 px-6 font-semibold text-gray-500 hover:text-blue-600 focus:outline-none";
-            } else {
-                uploadTab.classList.remove('hidden');
-                formTab.classList.add('hidden');
-                uploadBtn.className = "py-3 px-6 font-semibold text-blue-600 border-b-2 border-blue-600 focus:outline-none";
-                formBtn.className = "py-3 px-6 font-semibold text-gray-500 hover:text-blue-600 focus:outline-none";
+            for (const name of ['form', 'upload']) {
+                byId(name + 'Tab').classList.toggle('hidden', name !== tab);
+                byId(name + 'TabBtn').classList.toggle('text-blue-600', name === tab);
+                byId(name + 'TabBtn').classList.toggle('border-b-2', name === tab);
             }
         }
 
         function addRow() {
-            const container = document.getElementById('itemsContainer');
-            const div = document.createElement('div');
-            div.className = "item-row flex gap-2 items-center";
-            div.innerHTML = `
-                <input type="text" placeholder="Description (e.g., Monday-Friday Delivery)" required class="flex-grow border border-gray-200 rounded p-2 text-sm">
-                <input type="number" placeholder="Qty" min="1" required class="w-20 border border-gray-200 rounded p-2 text-sm text-center">
-                <input type="number" step="0.01" placeholder="Price" min="0.01" required class="w-28 border border-gray-200 rounded p-2 text-sm text-center">
-                <button type="button" onclick="removeRow(this)" class="text-red-500 hover:text-red-700 font-bold px-2 text-lg">&times;</button>
-            `;
-            container.appendChild(div);
+            const row = document.querySelector('.item-row').cloneNode(true);
+            row.querySelectorAll('input').forEach(input => input.value = '');
+            byId('itemsContainer').appendChild(row);
         }
 
         function removeRow(button) {
-            const rows = document.querySelectorAll('.item-row');
-            if (rows.length > 1) {
+            if (document.querySelectorAll('.item-row').length > 1) {
                 button.parentElement.remove();
-            } else {
-                alert("You must contain at least one line item.");
             }
         }
 
-        function clearActiveJob() {
-            localStorage.removeItem('active_job_id');
-            localStorage.removeItem('active_status_container');
-            localStorage.removeItem('active_submit_button');
+        function updateButtons() {
+            byId('formSubmitBtn').disabled = submitting;
+            byId('bulkSubmitBtn').disabled = submitting || bulkActive;
+            for (const id of ['formSubmitBtn', 'bulkSubmitBtn']) {
+                byId(id).classList.toggle('opacity-50', byId(id).disabled);
+            }
         }
 
-        function displayDownloadButton(statusContainerId, downloadUrl) {
-            const downloadButtonId = statusContainerId === 'bulkStatusZone'
-                ? 'bulkDownloadBtn'
-                : 'formDownloadBtn';
-            const downloadButton = document.getElementById(downloadButtonId);
-
-            downloadButton.href = downloadUrl;
-            downloadButton.classList.remove('hidden');
-            localStorage.setItem('completed_download_url', downloadUrl);
-            localStorage.setItem('completed_download_button', downloadButtonId);
+        function statusText(job) {
+            const state = job.display_state || job.state;
+            if (state === 'PENDING') return 'Queued — waiting for a worker';
+            if (state === 'SUCCESS') return 'Completed';
+            if (state === 'FAILURE') return 'Failed';
+            if (state === 'EXPIRED') return 'Expired';
+            if (job.step === 'Uploading completed ZIP') return 'Uploading ZIP';
+            // Estimate from observed progress, not a fixed local benchmark.
+            const elapsed = (Date.now() - Date.parse(job.started_at)) / 1000;
+            if (job.job_type === 'bulk' && elapsed > 0 && job.progress >= 10 && job.progress < 99) {
+                const remaining = Math.max(1, Math.ceil(elapsed * (100 - job.progress) / job.progress));
+                return 'Processing — roughly ' + (remaining < 60 ? remaining + ' sec' : Math.ceil(remaining / 60) + ' min') + ' remaining, Thankyou for your patience';
+            }
+            return 'Processing — estimating time';
         }
 
-        function runAsyncPolling(jobId, statusContainerId, submitButtonId) {
-            const statusIndicator = document.getElementById(statusContainerId);
-            const submitBtn = document.getElementById(submitButtonId);
-
-            localStorage.setItem('active_job_id', jobId);
-            localStorage.setItem('active_status_container', statusContainerId);
-            localStorage.setItem('active_submit_button', submitButtonId);
-
-            statusIndicator.classList.remove('hidden');
-            submitBtn.disabled = true;
-            submitBtn.classList.add('opacity-50', 'cursor-not-allowed');
-
-            const interval = setInterval(async () => {
-                try {
-                    const response = await fetch(
-                        `/api/v1/invoices/status/${encodeURIComponent(jobId)}`
-                    );
-
-                    if (!response.ok) {
-                        statusIndicator.textContent = 'Unable to check status. Retrying...';
-                        return;
+        function renderHistory(jobs) {
+            const list = byId('historyList');
+            list.replaceChildren();
+            bulkActive = jobs.some(job => job.job_type === 'bulk' && ['PENDING', 'PROCESSING'].includes(job.display_state || job.state));
+            updateButtons();
+            for (const job of jobs) {
+                const row = document.createElement('article');
+                row.className = 'py-4 space-y-1';
+                const name = document.createElement('h3');
+                name.className = 'font-semibold text-sm break-words';
+                name.textContent = job.document_name || 'Document';
+                const details = document.createElement('p');
+                details.className = 'text-xs text-gray-500';
+                details.textContent = (job.job_type === 'bulk' ? 'ZIP' : 'PDF') + (job.invoice_count != null ? ' · ' + job.invoice_count + ' invoice(s)' : '') + ' · ' + new Date(job.created_at).toLocaleString();
+                const status = document.createElement('p');
+                status.className = 'text-sm';
+                status.textContent = statusText(job);
+                row.append(name, details, status);
+                if ((job.display_state || job.state) === 'SUCCESS' && job.download_url) {
+                    const link = document.createElement('a');
+                    link.href = '/api/v1/invoices/download/' + encodeURIComponent(job.job_id);
+                    link.className = 'inline-block text-blue-700 text-sm font-semibold';
+                    link.textContent = 'Download';
+                    row.append(link);
+                    if (job.expires_at) {
+                        const expiry = document.createElement('p');
+                        expiry.className = 'text-xs text-gray-500';
+                        expiry.textContent = 'Available until ' + new Date(job.expires_at).toLocaleString();
+                        row.append(expiry);
                     }
-
-                    const data = await response.json();
-                    statusIndicator.textContent = `Processing: ${data.progress ?? 0}%`;
-
-                    if (data.state === 'SUCCESS' && data.download_url) {
-                        clearInterval(interval);
-                        clearActiveJob();
-                        statusIndicator.textContent = 'Your file is ready.';
-                        statusIndicator.classList.remove('animate-pulse');
-                        submitBtn.disabled = false;
-                        submitBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-                        displayDownloadButton(statusContainerId, data.download_url);
-                    } else if (data.state === 'FAILURE') {
-                        clearInterval(interval);
-                        clearActiveJob();
-                        statusIndicator.textContent = 'The job failed.';
-                        submitBtn.disabled = false;
-                        submitBtn.classList.remove('opacity-50', 'cursor-not-allowed');
-                    }
-                } catch (error) {
-                    // Keep the job and retry after a temporary connection problem.
-                    statusIndicator.textContent = 'Connection interrupted. Retrying...';
                 }
-            }, 1500);
+                list.append(row);
+            }
+            byId('historyMessage').textContent = jobs.length ? '' : 'No documents yet.';
         }
 
-        async function submitForm(e) {
-            e.preventDefault();
-            if (localStorage.getItem('active_job_id')) {
-                alert('A document job is already being processed.');
-                return;
+        async function refreshHistory() {
+            if (refreshing) return;
+            refreshing = true;
+            try {
+                const response = await fetch('/api/v1/invoices/history', {cache: 'no-store'});
+                if (response.status === 401) { window.location.assign('/login'); return; }
+                if (!response.ok) throw new Error('History unavailable');
+                const data = await response.json();
+                renderHistory(data.documents);
+            } catch (error) {
+                byId('historyMessage').textContent = 'Unable to refresh. Retrying shortly...';
+            } finally {
+                refreshing = false;
             }
+        }
 
-            const rows = document.querySelectorAll('.item-row');
-            const items = Array.from(rows).map(row => {
+        async function submitJob(url, options, statusId) {
+            if (submitting) return;
+            submitting = true;
+            updateButtons();
+            const status = byId(statusId);
+            status.classList.remove('hidden');
+            status.textContent = 'Submitting...';
+            try {
+                const response = await fetch(url, options);
+                if (response.status === 401) { window.location.assign('/login'); return; }
+                const data = await response.json();
+                if (response.status === 409) {
+                    status.textContent = 'A batch is already active. See Recent Documents.';
+                } else if (response.ok) {
+                    status.textContent = 'Submitted. See Recent Documents.';
+                } else {
+                    status.textContent = data.message || (typeof data.error === 'string' ? data.error : 'Submission failed. Check your input.');
+                }
+            } catch (error) {
+                status.textContent = 'Submission not confirmed. Check Recent Documents before retrying.';
+            } finally {
+                await refreshHistory();
+                submitting = false;
+                updateButtons();
+            }
+        }
+
+        function submitForm(event) {
+            event.preventDefault();
+            const items = Array.from(document.querySelectorAll('.item-row')).map(row => {
                 const inputs = row.querySelectorAll('input');
-                return { item_description: inputs[0].value, quantity: parseInt(inputs[1].value), unit_price: parseFloat(inputs[2].value) };
+                return {item_description: inputs[0].value, quantity: Number(inputs[1].value), unit_price: Number(inputs[2].value)};
             });
-
             const payload = {
-                invoice_id: document.getElementById('invoiceId').value,
-                customer_name: document.getElementById('custName').value,
-                customer_email: document.getElementById('custEmail').value,
-                template_style: document.getElementById('templateStyle').value,
-                business_name: document.getElementById('businessName').value,
-                business_address: document.getElementById('businessAddress').value,
-                vat_number: document.getElementById('vatNumber').value || null,
-                vat_rate: parseFloat(document.getElementById('vatRate').value || 0),
+                document_name: byId('singleName').value,
+                invoice_id: byId('invoiceId').value,
+                customer_name: byId('custName').value,
+                customer_email: byId('custEmail').value,
+                template_style: byId('templateStyle').value,
+                business_name: byId('businessName').value,
+                business_address: byId('businessAddress').value,
+                vat_number: byId('vatNumber').value || null,
+                vat_rate: Number(byId('vatRate').value || 0),
                 items: items
             };
-
-            try {
-                document.getElementById('formStatusZone').textContent = "Initiating...";
-                const response = await fetch('/api/v1/generate-invoice', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                });
-                const data = await response.json();
-                if (data.job_id) runAsyncPolling(data.job_id, 'formStatusZone', 'formSubmitBtn');
-            } catch (err) { alert(err.message); }
+            submitJob('/api/v1/generate-invoice', {
+                method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken}, body: JSON.stringify(payload)
+            }, 'formStatusZone');
         }
 
-        async function submitUpload(e) {
-            e.preventDefault();
-            if (localStorage.getItem('active_job_id')) {
-                alert('A document job is already being processed.');
-                return;
-            }
-
-            const fileInput = document.getElementById('spreadsheetFile');
-            if (fileInput.files.length === 0) return;
-
-            // 1. Get or Create a persistent Client ID
-            let clientId = localStorage.getItem('client_id');
-            if (!clientId) {
-                clientId = 'user_' + Math.random().toString(36).substr(2, 9);
-                localStorage.setItem('client_id', clientId);
-            }
-
-            const formData = new FormData();
-            formData.append('file', fileInput.files[0]);
-
-            try {
-                document.getElementById('bulkStatusZone').textContent = "Uploading...";
-                document.getElementById('bulkStatusZone').classList.remove('hidden');
-
-                // 2. Send request with X-Client-ID header
-                const response = await fetch('/api/v1/generate-from-file', { 
-                    method: 'POST', 
-                    headers: { 'X-Client-ID': clientId },
-                    body: formData 
-                });
-                
-                const data = await response.json();
-
-                // 3. Handle the "Blocked" state (409 Conflict)
-                if (response.status === 409) {
-                    alert("A task is already in progress for this browser. Resuming tracking...");
-                    runAsyncPolling(data.batch_job_id, 'bulkStatusZone', 'bulkSubmitBtn');
-                    return;
-                }
-
-                if (response.ok) {
-                    runAsyncPolling(data.batch_job_id, 'bulkStatusZone', 'bulkSubmitBtn');
-                } else {
-                    alert(`Error: ${data.message || 'Initialization failed'}`);
-                    document.getElementById('bulkStatusZone').classList.add('hidden');
-                }
-            } catch (err) { 
-                alert(`Network error: ${err.message}`); 
-                document.getElementById('bulkStatusZone').classList.add('hidden');
-            }
+        function submitUpload(event) {
+            event.preventDefault();
+            if (bulkActive) return;
+            const file = byId('spreadsheetFile').files[0];
+            if (!file) return;
+            const data = new FormData();
+            data.append('file', file);
+            data.append('document_name', byId('bulkName').value);
+            submitJob('/api/v1/generate-from-file', {
+                method: 'POST', headers: {'X-CSRF-Token': csrfToken}, body: data
+            }, 'bulkStatusZone');
         }
-    </script>    
+
+        byId('spreadsheetFile').addEventListener('change', event => {
+            byId('fileNameDisplay').textContent = event.target.files[0]?.name || 'Supports CSV or XLSX up to 5MB';
+        });
+
+        // Wait for each request to finish before scheduling the next one.
+        async function pollHistory() {
+            await refreshHistory();
+            setTimeout(pollHistory, 5000);
+        }
+        pollHistory();
+    </script>
 </body>
 </html>
