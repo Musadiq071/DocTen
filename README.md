@@ -12,7 +12,7 @@ DocTen is a browser-based invoice generation application and REST API for busine
 
 ### Try the hosted demo
 
-Open the [live application](https://18.202.249.255.sslip.io) and sign in with a provisioned account. A public demo account has been created; its password is not published in this repository yet. Contact the maintainer through GitHub for demo access.
+Open the [live application](https://docten.duckdns.org/) and sign in with a provisioned account. A public demo account has been created; its password is not published in this repository yet. Contact the maintainer through GitHub for demo access.
 
 > **Demo privacy:** The demo account is a shared workspace. Other demo users may see its document history and downloads. Use fictional data only, never real customer or financial information. Usage quotas are shared. The hosted demo may be temporarily offline.
 
