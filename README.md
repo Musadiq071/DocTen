@@ -1,671 +1,321 @@
 # DocTen
 
-[![API Tests](https://github.com/Musadiq071/DocTen/actions/workflows/tests.yml/badge.svg)](https://github.com/Musadiq071/DocTen/actions/workflows/tests.yml)
+**Turn invoice data into downloadable PDFs — one invoice at a time or hundreds in a batch.**
 
-DocTen is an asynchronous invoice-generation service built with Flask, Celery, Redis, and Docker.
+[![API Tests](https://github.com/Musadiq071/DocTen/actions/workflows/tests.yml/badge.svg)](https://github.com/Musadiq071/DocTen/actions/workflows/tests.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-It accepts invoice data as JSON, CSV, or XLSX and converts it into downloadable PDF documents. Bulk uploads run in background workers, allowing the API to remain responsive while thousands of rows are processed.
+[Live demo](https://docten.duckdns.org/) · [Getting started](#getting-started) · [Docker setup](#run-your-own-instance-with-docker) · [API](#api-quick-start) · [Benchmark](#production-benchmark)
 
-DocTen includes both a browser interface and a REST API. It is also shared as a practical reference for developers learning how asynchronous document-processing systems work.
+DocTen is a browser-based invoice generation application and REST API for businesses, freelancers and developers who want to turn structured data into PDF invoices without manually creating each document. Upload a spreadsheet of transactions or enter a single invoice in the browser. DocTen generates the documents in the background and makes them available to download.
 
-## Demo
+## Getting started
 
-![DocTen asynchronous invoice-generation demo](docs/images/docten-demo.gif)
+### Try the hosted demo
 
-## Features
+Open the [live application](https://18.202.249.255.sslip.io) and sign in with a provisioned account. A public demo account has been created; its password is not published in this repository yet. Contact the maintainer through GitHub for demo access.
 
-- Generate individual invoices from JSON
-- Generate bulk invoices from CSV or XLSX files
-- Group multiple spreadsheet rows into one invoice
-- Validate input with Pydantic
-- Process PDFs asynchronously with Celery
-- Track job status and progress
-- Download individual PDFs or bulk ZIP archives
-- Recover the latest browser job after a page refresh
-- Prevent overlapping bulk jobs for the same client identifier
-- Support standard, VAT invoice, and monthly bill styles
-- Run the complete system with Docker Compose
-- Test API behavior without requiring live workers or Redis
+> **Demo privacy:** The demo account is a shared workspace. Other demo users may see its document history and downloads. Use fictional data only, never real customer or financial information. Usage quotas are shared. The hosted demo may be temporarily offline.
 
-## How It Works
+### Generate a single invoice
 
-Large invoice batches can take several minutes, so DocTen does not generate them inside the original HTTP request.
+1. Sign in and open the invoice workspace.
+2. Enter your business details, customer details and invoice reference.
+3. Add products or services with quantities and unit prices. Select a template and enter a VAT rate if applicable.
+4. Submit the invoice and watch its status in Recent Documents.
+5. Download the PDF when it is ready.
 
-```text
-Submit job → receive job ID → poll progress → download result
+### Generate multiple invoices
+
+1. Download the [sample CSV](examples/sample_invoices.csv) or create a spreadsheet using the format below.
+2. Open it in Excel, LibreOffice or another spreadsheet editor and replace the sample data.
+3. Save as CSV or XLSX, then upload it in the bulk generation section.
+4. Submit the batch and monitor its progress in Recent Documents. You can leave the page and return after signing in again.
+5. Download and extract the ZIP archive when complete. It contains one PDF per grouped invoice.
+
+DocTen supports standard invoices, VAT invoices and monthly bill layouts. It generates documents; it does not send invoices to customers, collect payments or guarantee compliance with local invoicing or tax laws.
+
+### Spreadsheet format
+
+Each row represents one line item. Rows sharing the same invoice ID, customer name and customer email are combined into a single invoice. Keep business details and template settings consistent across rows of the same invoice.
+
+| Column | Description | Required for reliable bulk processing |
+| --- | --- | --- |
+| `invoice_id` | Invoice reference, e.g. INV-001 | Yes |
+| `customer_name` | Customer name | Yes |
+| `customer_email` | Valid email address | Yes |
+| `business_name` | Issuing business | Yes |
+| `business_address` | Business address | Yes |
+| `item_description` | Product or service | Yes |
+| `quantity` | Positive whole number | Yes |
+| `unit_price` | Non-negative unit price | Yes |
+| `vat_number` | VAT registration number | No |
+| `vat_rate` | Percentage from 0 to 100 | No |
+| `template_style` | `standard`, `vat_invoice` or `boss_bill` | No |
+
+Example (fictional data):
+
+```csv
+invoice_id,customer_name,customer_email,business_name,business_address,item_description,quantity,unit_price,template_style,vat_rate
+INV-001,Example Customer,billing@example.com,Example Ltd,Dublin,Consulting,2,150,standard,0
+INV-001,Example Customer,billing@example.com,Example Ltd,Dublin,Support,1,75,standard,0
+INV-002,Another Customer,accounts@example.com,Example Ltd,Dublin,Design,1,200,vat_invoice,23
 ```
 
-The API returns `202 Accepted`, while Celery workers generate the documents in the background.
+This produces two invoices, not three. The first invoice contains two line items. The VAT template applies the supplied VAT rate; review the output before using it commercially.
 
-## Architecture
+### Usage limits
 
-```text
-┌────────────────────────────┐
-│ Browser or API client      │
-└─────────────┬──────────────┘
-              │ HTTP
-              ▼
-┌────────────────────────────┐
-│ Flask API                  │
-│                            │
-│ • Validates input          │
-│ • Dispatches tasks         │
-│ • Reports progress         │
-│ • Serves downloads         │
-└─────────────┬──────────────┘
-              │
-              ▼
-┌────────────────────────────┐
-│ Redis                      │
-│                            │
-│ • Celery message broker    │
-│ • Temporary result backend │
-│ • Active job references    │
-└─────────┬───────────┬──────┘
-          │           │
-          ▼           ▼
-┌───────────────┐  ┌────────────────────┐
-│ Bulk worker   │  │ PDF workers        │
-│               │  │                    │
-│ Groups rows   │  │ Render invoices    │
-│ Tracks jobs   │  │ Return PDF results │
-│ Creates ZIP   │  │                    │
-└───────┬───────┘  └─────────┬──────────┘
-        │                      │
-        └──────────┬───────────┘
-                   ▼
-          Downloadable PDF or ZIP
-```
+| Limit | Current default |
+| --- | --- |
+| Single invoices | 5 submissions per client per UTC day |
+| Bulk batches | 1 submission per client per UTC day |
+| Invoices per bulk batch | 500 |
+| Simultaneous bulk jobs | 1 per client |
+| HTTP request size | 5 MiB (includes upload overhead) |
+| Recommended maximum spreadsheet rows | 10,000 |
+| Download availability | 72 hours after completion |
+| Recent Documents | Latest 20 jobs |
 
-The request lifecycle is:
+The API also applies per-IP rate limits. A failed submission that already created a job can consume quota. Download your documents before expiry.
 
-1. A client submits invoice data to Flask.
-2. Pydantic validates the data.
-3. Flask dispatches a Celery task through Redis.
-4. The API returns a job ID.
-5. Celery workers render invoices using Jinja2 and xhtml2pdf.
-6. Bulk jobs group completed PDFs into a ZIP archive.
-7. The client polls the status endpoint.
-8. The completed result remains available temporarily for download.
+## Run your own instance with Docker
 
-## Technology Stack
+The hosted demo is the easiest way to try DocTen. To run your own private workspace, Docker handles the application services, but you must also configure an AWS S3 bucket for document storage and create an initial account. Python, PostgreSQL and Redis do not need to be installed separately on your computer.
 
-| Technology | Purpose |
-|---|---|
-| Flask and Gunicorn | HTTP API and browser interface |
-| Pydantic | Request and spreadsheet validation |
-| Celery | Background task processing |
-| Redis | Task broker and temporary result backend |
-| Pandas and openpyxl | CSV and XLSX processing |
-| Jinja2 | Invoice HTML rendering |
-| xhtml2pdf | HTML-to-PDF conversion |
-| Docker Compose | Multi-service environment |
-| Pytest | Automated API testing |
-| Flasgger | Interactive Swagger documentation |
+### 1. Prerequisites
 
-## Quick Start
+- [Docker Desktop](https://docs.docker.com/get-started/get-docker/) (Windows/macOS), or Docker Engine with Compose v2 on Linux.
+- [Git](https://git-scm.com/downloads), or download the repository using GitHub's Code > Download ZIP option and extract it.
+- An AWS account, [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and credentials authorised to access your own private S3 bucket. AWS usage may incur charges.
 
-### Requirements
-
-- Docker
-- Docker Compose
-
-### 1. Clone the repository
-
+Commands below use Bash (Git Bash on Windows). Start Docker Desktop before continuing.
 
 ```bash
 git clone https://github.com/Musadiq071/DocTen.git
 cd DocTen
 ```
 
-### 2. Build and start DocTen
+### 2. Configure storage
+
+In the [S3 console](https://console.aws.amazon.com/s3/), create a general-purpose bucket with a globally unique name. Keep Block Public Access enabled and configure an expiration lifecycle rule for generated objects after 3 days. S3 lifecycle deletion is asynchronous; application download expiry is enforced separately.
+
+Use a dedicated least-privilege AWS identity, not root credentials. The application needs object-level `s3:PutObject` and `s3:GetObject` on its bucket (and applicable permissions for multipart uploads or customer-managed encryption if used). Configure a named AWS CLI profile `docten` using credentials supplied by your administrator or your chosen supported AWS authentication method. For an IAM access-key based development profile:
 
 ```bash
-docker compose up --build -d
+aws configure --profile docten
+aws sts get-caller-identity --profile docten
 ```
 
-### 3. Check the services
+Enter your own credentials and bucket region when configuring the profile. Never paste secrets into source files or GitHub issues. The supplied Compose file mounts your home AWS configuration directory read-only into the application containers and selects this profile. See [AWS named profiles](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html).
+
+### 3. Create local configuration
+
+Create a file named `.env` next to `docker-compose.yml`. Generate three independent random values with the following command (run three times):
 
 ```bash
+docker run --rm python:3.11-slim python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Replace every placeholder in the following example. Use the same database password in both database settings; hex values avoid URL escaping issues.
+
+```dotenv
+POSTGRES_PASSWORD=REPLACE_WITH_RANDOM_HEX_1
+DATABASE_URL=postgresql+psycopg://docten:REPLACE_WITH_RANDOM_HEX_1@docten-postgres:5432/docten
+SECRET_KEY=REPLACE_WITH_RANDOM_HEX_2
+API_KEY_PEPPER=REPLACE_WITH_RANDOM_HEX_3
+S3_BUCKET_NAME=REPLACE_WITH_YOUR_BUCKET_NAME
+AWS_REGION=REPLACE_WITH_YOUR_BUCKET_REGION
+SESSION_COOKIE_SECURE=false
+TRUST_PROXY=false
+```
+
+These cookie and proxy settings are for local HTTP only. Keep `.env` private and preserve its secrets across restarts. Changing the API key pepper invalidates existing keys.
+
+### 4. Build and initialise the application
+
+```bash
+docker compose build docten-api
+docker compose up -d docten-postgres docten-redis
 docker compose ps
 ```
 
-The API and Redis should become healthy. Both Celery workers should show as running.
+Wait until PostgreSQL and Redis are healthy. Then create the database schema and start the services:
 
-### 4. Open the application
-
-Browser interface:
-
-```text
-http://localhost:5000
+```bash
+docker compose run --rm --no-deps docten-api alembic upgrade head
+docker compose up -d
+docker compose ps
 ```
 
-Swagger documentation:
+### 5. Create your account
 
-```text
-http://localhost:5000/apidocs/
+```bash
+docker compose exec docten-api python create_client.py "My Workspace"
 ```
 
-### 5. Stop the application
+Save the displayed client ID and store the API key securely if you intend to use the API. The raw key is displayed only once.
+
+```bash
+docker compose exec docten-api python create_user.py
+```
+
+Enter the client ID, your email address and a password of at least 12 characters. Password input is hidden. There is no public self-registration endpoint.
+
+### 6. Open DocTen
+
+Visit [http://localhost:5000](http://localhost:5000) and sign in. The interactive API reference is available at [http://localhost:5000/apidocs/](http://localhost:5000/apidocs/).
+
+Stop the containers when finished:
 
 ```bash
 docker compose down
 ```
 
-## API Overview
+The PostgreSQL named volume survives normal shutdown. Do not use `docker compose down -v` unless you intend to delete local database data. S3 objects are stored separately and may remain billable after shutdown.
+
+## API quick start
+
+API clients authenticate using a provisioned Bearer key. Browser users authenticate using server-side sessions. The API derives client identity from authentication, not a caller-supplied client ID.
 
 | Method | Endpoint | Purpose |
-|---|---|---|
-| `GET` | `/` | Open the browser workspace |
-| `POST` | `/api/v1/generate-invoice` | Start one invoice job |
-| `POST` | `/api/v1/generate-from-file` | Start a bulk invoice job |
-| `GET` | `/api/v1/invoices/status/{job_id}` | Check job status and progress |
-| `GET` | `/api/v1/invoices/download/{job_id}` | Download a completed PDF or ZIP |
+| --- | --- | --- |
+| POST | `/api/v1/generate-invoice` | Submit a single invoice (JSON) |
+| POST | `/api/v1/generate-from-file` | Upload a CSV/XLSX batch (multipart) |
+| GET | `/api/v1/invoices/status/{job_id}` | Get status and progress |
+| GET | `/api/v1/invoices/history` | Retrieve recent jobs |
+| GET | `/api/v1/invoices/download/{job_id}` | Request the completed document |
 
-## Generate One Invoice
-
-### Request
-
-```http
-POST /api/v1/generate-invoice
-Content-Type: application/json
-```
-
-Example using curl:
+In Bash, enter the key without putting it into shell history:
 
 ```bash
-curl -X POST http://localhost:5000/api/v1/generate-invoice \
-  -H "Content-Type: application/json" \
-  -d '{
-    "invoice_id": "INV-2026-001",
-    "business_name": "Example Business Ltd",
-    "business_address": "Dublin, Ireland",
-    "vat_number": "IE1234567FA",
-    "customer_name": "Acme Corporation",
-    "customer_email": "billing@acme.example",
-    "template_style": "vat_invoice",
-    "vat_rate": 23.0,
-    "items": [
-      {
-        "item_description": "Consulting services",
-        "quantity": 2,
-        "unit_price": 150.0
-      }
-    ]
-  }'
+read -rs -p 'DocTen API key: ' DOCTEN_API_KEY; echo
+BASE_URL=http://localhost:5000
 ```
 
-### Response
-
-```json
-{
-  "job_id": "9fdd81de-1e00-4e06-88e0-5e31c6c8acc8",
-  "state": "PENDING",
-  "status_url": "/api/v1/invoices/status/9fdd81de-1e00-4e06-88e0-5e31c6c8acc8"
-}
-```
-
-The client should save the returned `job_id` or `status_url`.
-
-## Generate Invoices from a File
-
-### Request
-
-```http
-POST /api/v1/generate-from-file
-Content-Type: multipart/form-data
-X-Client-ID: your-client-identifier
-```
-
-Example:
+Submit a single invoice:
 
 ```bash
-curl -X POST http://localhost:5000/api/v1/generate-from-file \
-  -H "X-Client-ID: accounting-service" \
-  -F "file=@invoices.csv"
+curl -sS -X POST "$BASE_URL/api/v1/generate-invoice" \
+  -H "Authorization: Bearer $DOCTEN_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"invoice_id":"INV-001","business_name":"Example Ltd","business_address":"Dublin","customer_name":"Example Customer","customer_email":"billing@example.com","items":[{"item_description":"Consulting","quantity":2,"unit_price":150}]}'
 ```
 
-Example response:
-
-```json
-{
-  "job_id": "62c9cb85-eabd-4a4c-b72f-70e265bf7e86",
-  "batch_job_id": "62c9cb85-eabd-4a4c-b72f-70e265bf7e86",
-  "state": "PENDING",
-  "status_url": "/api/v1/invoices/status/62c9cb85-eabd-4a4c-b72f-70e265bf7e86"
-}
-```
-
-### About `X-Client-ID`
-
-`X-Client-ID` prevents the same client identifier from starting two bulk jobs at the same time.
-
-It is an operational identifier, not a password or authentication credential. API clients should provide a stable identifier for their application:
-
-```text
-X-Client-ID: accounting-service
-```
-
-## Spreadsheet Format
-
-DocTen accepts `.csv` and `.xlsx` files.
-
-Current limits:
-
-- Maximum upload size: 5 MB
-- Maximum spreadsheet size: 20,000 rows
-
-### Expected columns
-
-| Column | Required | Description |
-|---|:---:|---|
-| `invoice_id` | Yes | Invoice identifier |
-| `customer_name` | Yes | Customer or organization name |
-| `customer_email` | Yes | Valid customer email address |
-| `business_name` | Yes | Business issuing the invoice |
-| `business_address` | Yes | Address of the issuing business |
-| `vat_number` | No | VAT registration number |
-| `vat_rate` | No | VAT percentage from `0` to `100` |
-| `item_description` | Yes | Invoice line description |
-| `quantity` | Yes | Quantity greater than zero |
-| `unit_price` | Yes | Price equal to or greater than zero |
-| `template_style` | No | Invoice display style |
-
-Supported styles:
-
-```text
-standard
-vat_invoice
-boss_bill
-```
-
-### Row grouping
-
-Rows with the same `invoice_id`, `customer_name`, and `customer_email` are grouped into one PDF containing multiple line items.
-
-Example:
-
-```csv
-invoice_id,customer_name,customer_email,business_name,business_address,vat_number,vat_rate,item_description,quantity,unit_price,template_style
-INV-001,Acme Corp,billing@acme.example,Example Ltd,Dublin,,0,Consulting,2,150.00,standard
-INV-001,Acme Corp,billing@acme.example,Example Ltd,Dublin,,0,Support,1,75.00,standard
-INV-002,Northwind Ltd,accounts@northwind.example,Example Ltd,Dublin,IE1234567FA,23,Development,4,200.00,vat_invoice
-```
-
-This example produces two PDFs because the first two rows belong to the same invoice.
-
-A ready-to-use example is available at [`examples/sample_invoices.csv`](examples/sample_invoices.csv).
-## Check Job Progress
-
-Use the job ID returned by the submission endpoint:
+Or submit a spreadsheet:
 
 ```bash
-curl http://localhost:5000/api/v1/invoices/status/JOB_ID
+curl -sS -X POST "$BASE_URL/api/v1/generate-from-file" \
+  -H "Authorization: Bearer $DOCTEN_API_KEY" \
+  -F "file=@examples/sample_invoices.csv"
 ```
 
-### Processing response
-
-```json
-{
-  "job_id": "JOB_ID",
-  "state": "PROGRESS",
-  "progress": 65,
-  "download_url": null
-}
-```
-
-### Completed single-invoice response
-
-```json
-{
-  "job_id": "JOB_ID",
-  "state": "SUCCESS",
-  "progress": 100,
-  "result_type": "pdf",
-  "invoice_id": "INV-2026-001",
-  "download_url": "/api/v1/invoices/download/JOB_ID"
-}
-```
-
-### Completed bulk response
-
-```json
-{
-  "job_id": "JOB_ID",
-  "state": "SUCCESS",
-  "progress": 100,
-  "result_type": "zip",
-  "total_records": 58,
-  "successful_count": 58,
-  "failed_count": 0,
-  "download_url": "/api/v1/invoices/download/JOB_ID"
-}
-```
-
-In the current API, `total_records` represents the number of grouped invoice jobs, not the original number of spreadsheet rows.
-
-Possible job states:
-
-| State | Meaning |
-|---|---|
-| `PENDING` | Waiting for an available worker |
-| `STARTED` | A worker has started the task |
-| `PROGRESS` | Documents are being generated |
-| `SUCCESS` | The result is ready |
-| `FAILURE` | Processing failed |
-
-## Download a Result
-
-Download a completed PDF:
+An accepted submission returns HTTP `202` with a job ID. Replace the placeholder below with that ID:
 
 ```bash
-curl -o invoice.pdf \
-  http://localhost:5000/api/v1/invoices/download/JOB_ID
+JOB_ID=YOUR_JOB_ID
+curl -sS -H "Authorization: Bearer $DOCTEN_API_KEY" \
+  "$BASE_URL/api/v1/invoices/status/$JOB_ID"
 ```
 
-Download a completed bulk archive:
+Poll at a reasonable interval (e.g. 15 seconds). Check `display_state` for the user-facing status and `progress` for the estimated percentage. When `state` is `SUCCESS`, request the download. The application checks ownership and expiry, then responds with a redirect to a short-lived signed S3 URL.
 
 ```bash
-curl -o invoices.zip \
-  http://localhost:5000/api/v1/invoices/download/JOB_ID
+curl --fail --silent --show-error --location \
+  -H "Authorization: Bearer $DOCTEN_API_KEY" \
+  -o invoices.zip "$BASE_URL/api/v1/invoices/download/$JOB_ID"
+unset DOCTEN_API_KEY
 ```
 
-A single-invoice job returns a PDF. A bulk job returns a ZIP archive.
+Use `invoice.pdf` instead of `invoices.zip` for a single invoice. Do not use `--location-trusted`; API credentials must not be forwarded to S3. Treat presigned URLs as temporary secrets.
 
-Results expire after one hour.
+Common responses: `401` unauthenticated, `404` missing or inaccessible job, `409` overlapping bulk job, `413` oversized request, `415` unsupported file, `422` invalid input, `429` rate limit or quota reached, `410` expired download. Do not blindly retry submission requests after a network failure: check history first.
 
-## Configuration
+## Architecture
 
-| Setting | Current value | Purpose |
-|---|---:|---|
-| Redis URL | `redis://docten-redis:6379/0` | Celery broker and result backend |
-| Upload limit | 5 MB | Rejects oversized HTTP requests |
-| Spreadsheet row limit | 20,000 | Rejects oversized bulk jobs |
-| Bulk timeout | 1,800 seconds | Stops orchestration after 30 minutes |
-| Result expiration | 3,600 seconds | Removes temporary results |
-| Gunicorn workers | 3 | Handles API requests |
-| Threads per API worker | 2 | Allows concurrent connections |
-| PDF worker concurrency | 2 | Processes PDFs in parallel |
-| Bulk worker concurrency | 1 | Runs one bulk orchestrator at a time |
+```mermaid
+flowchart TD
+    U[Browser / API client] -->|HTTPS in production| C[Caddy reverse proxy]
+    C --> A[Gunicorn / Flask API]
+    A --> P[(PostgreSQL: clients, users, jobs)]
+    A --> R[(Redis: task broker, progress, sessions, rate limits)]
+    R --> F[Fast worker: single PDFs]
+    R --> B[Bulk worker: batch PDFs and ZIP]
+    F --> S[(Private AWS S3)]
+    B --> S
+    F --> P
+    B --> P
+    A -->|Authorise download and issue signed URL| U
+    U -->|Temporary signed URL| S
+```
 
-Some values are currently code constants rather than environment variables. Environment-based configuration is planned for a later version.
+The local Compose stack has five services; the hosted deployment adds Caddy for HTTPS. The API validates requests, persists job metadata and dispatches background work. Redis transports tasks and tracks transient progress. PostgreSQL retains ownership and job history. Dedicated worker queues separate single-document processing from bulk jobs.
 
-## Worker Queues
+Bulk processing groups spreadsheet rows, renders PDFs sequentially into a temporary ZIP archive and uploads the final archive to S3. It avoids keeping an entire batch of generated PDFs in memory or uploading each intermediate PDF. The API remains independent of the long-running rendering operation.
 
-DocTen uses three Celery queue names:
+**Technology stack:** Python, Flask, Gunicorn, Celery, Redis, PostgreSQL, SQLAlchemy, Alembic, Pydantic, Pandas, openpyxl, Jinja2, xhtml2pdf, boto3, Docker Compose, Caddy, AWS EC2/ECR/S3/IAM, pytest and GitHub Actions.
 
-| Queue | Purpose |
-|---|---|
-| `fast_lane` | Single invoices and smaller PDF workloads |
-| `medium_lane` | Larger groups of PDF tasks |
-| `bulk_lane` | Bulk file orchestration |
+### Security and operational design
 
-Bulk orchestration and PDF compilation run on separate workers. This prevents the orchestrator from occupying the only worker needed to complete its child tasks.
+- Password hashing, server-side sessions, CSRF protection and login rate limits.
+- HMAC-hashed API credentials, expiry and client-scoped job access.
+- PostgreSQL row locking when enforcing per-client quotas and active bulk job restrictions.
+- Private S3 storage; authorised downloads use presigned URLs valid for up to five minutes, bounded by document expiry.
+- Production HTTPS through Caddy, Secure/HttpOnly session cookies and proxy-aware request handling.
+- Versioned container images in ECR, EC2 IAM role for AWS access and database migrations during deployment.
 
-## Verified Benchmark
+## Production benchmark
 
-DocTen was benchmarked with a 13,000-row CSV file using the local Docker configuration on July 22, 2026.
+Measured on 30 November 2026 using release `97bd118` on one AWS EC2 instance (2 vCPUs, nominal 2 GiB RAM, 2 GiB swap configured).
 
-| Measurement | Result |
-|---|---:|
-| Input spreadsheet rows | 13,000 |
-| Grouped invoice PDFs | 3,720 |
-| Successful PDFs | 3,720 |
-| Failed PDFs | 0 |
-| Processing time | Approximately 12 minutes 56 seconds |
-| PDF worker concurrency | 2 |
-| Bulk worker concurrency | 1 |
+| Metric | Observed result |
+| --- | ---: |
+| Client workloads | 10 × 500 invoices |
+| Successfully downloaded invoices | 5,000 |
+| Completed jobs | 10/10 |
+| Failed benchmark jobs | 0 |
+| End-to-end elapsed time | 228.45 s (3m 48s) |
+| End-to-end throughput | 21.89 invoices/s |
+| Mean sampled status request latency | ~11.8 ms |
+| Maximum sampled status request latency | 26.02 ms |
+| Status requests sampled | 30 |
 
-Performance depends on available CPU, memory, worker concurrency, document complexity, Redis resources, and the Docker environment.
+The benchmark client ran on the same EC2 host, using the public HTTPS endpoint. Submissions were staggered every 22 seconds with 15-second polling to respect existing production limits. Total elapsed time includes submission delays, processing, S3 downloads and ZIP integrity checks. Each ZIP contained 500 uniquely named PDF entries and passed CRC checks; individual PDF contents were not exhaustively validated. Status latency is a same-host observation, not internet-wide latency. This is a measured workload result, not a maximum capacity or availability guarantee. Peak memory and restart counts were not captured in the supplied report.
 
-The application is configured to accept up to 20,000 rows, but this is a safety limit rather than a verified performance claim. The largest tested workload currently contains 13,000 rows.
+Reproduction tools: `generate_test_data.py`, `benchmark_clients.py`, `benchmark_load.py`. Use a controlled environment and temporary clients. Adapt the loader's URL, submission cadence and polling interval to your deployment's limits; do not run load tests against shared services without permission. The production procedure used staggered submissions rather than the original simultaneous local workload. Remove temporary credentials after testing.
 
-## Development and Testing
+## Development and testing
 
-### Create a virtual environment
+The supplied [GitHub Actions workflow](.github/workflows/tests.yml) runs pytest using Python 3.11, PostgreSQL and Redis on pushes and pull requests. Tests require an isolated database named `docten_test`; never point tests at a production database. See the workflow for test environment variables and service configuration.
 
 ```bash
-python -m venv venv
+python -m pip install -r requirements-dev.txt
+python -m pytest -q -p no:cacheprovider
 ```
 
-Windows Git Bash:
-
-```bash
-source venv/Scripts/activate
-```
-
-Linux or macOS:
-
-```bash
-source venv/bin/activate
-```
-
-### Install development dependencies
-
-```bash
-pip install -r requirements-dev.txt
-```
-
-### Run the tests
-
-```bash
-pytest -q
-```
-
-The current API tests verify:
-
-- Successful single-invoice task dispatch
-- Pydantic validation failures
-- Required bulk client identifiers
-- Required bulk files
-- Successful CSV validation and task dispatch
-- Redis active-job tracking
-- Exact response codes and JSON structures
-
-Celery dispatch and Redis operations are mocked during API tests. This keeps the tests fast, repeatable, and independent of Docker.
-
-### Verify the real services
-
-Validate the Compose file:
-
-```bash
-docker compose config --quiet
-```
-
-Build and start the services:
-
-```bash
-docker compose up --build -d
-docker compose ps
-```
-
-Inspect recent logs:
-
-```bash
-docker compose logs --since=2m
-```
-
-Unit-style API tests and Docker verification serve different purposes: the tests verify route behavior, while Docker confirms that the real services start and communicate.
-
-## Repository Structure
-
-```text
-DocTen/
-├── .github/
-│   └── workflows/
-│       └── tests.yml
-├── app/
-│   ├── templates/
-│   │   ├── index.html
-│   │   └── invoice.html
-│   ├── __init__.py
-│   ├── routes.py
-│   ├── schemas.py
-│   └── validators.py
-├── docs/
-│   └── images/
-│       └── docten-demo.gif
-├── examples/
-│   └── sample_invoices.csv
-├── tests/
-│   ├── __init__.py
-│   ├── conftest.py
-│   └── test_api.py
-├── .dockerignore
-├── .gitignore
-├── Dockerfile
-├── README.md
-├── docker-compose.yml
-├── LICENSE
-├── make_celery.py
-├── requirements-dev.txt
-├── requirements.txt
-├── run.py
-└── tasks.py
-```
-## Operational Behavior
-
-### Browser job recovery
-
-The browser stores the latest job ID so progress and download controls can be restored after a page refresh.
-
-Browser storage belongs to an exact origin:
-
-```text
-protocol + hostname + port
-```
-
-For example, these addresses have separate browser storage:
-
-```text
-http://localhost:5000
-http://127.0.0.1:5000
-```
-
-### Temporary result storage
-
-DocTen stores generated PDFs and ZIP archives as Base64-encoded Celery results in Redis.
-
-Redis is already required by Celery, so reusing it keeps local setup self-contained and avoids requiring a separate storage service, cloud account, or additional credentials. Results expire after one hour to prevent them from remaining in Redis indefinitely.
-
-Base64 makes stored data approximately one third larger. This approach is suitable for temporary results and controlled workloads. For larger files, longer retention, or higher traffic, generated files should move to object storage while Redis retains only job state and progress.
-
-## Security and Intended Use
-
-DocTen is intended for learning, experimentation, personal use, and trusted development environments. It is shared as a practical reference for developers exploring asynchronous document-generation systems.
-
-Current safeguards include:
-
-- Request and schema validation
-- Restricted CSV and XLSX file types
-- Upload-size and spreadsheet-row limits
-- Bulk-processing timeouts
-- Temporary result expiration
-- Safe ZIP filenames
-- Non-root application containers
-- Redis bound to the local host
-- Reduced Celery result logging
-- Structured API error responses
-
-Authentication and job ownership authorization are not currently implemented. Possession of a valid, unexpired job ID allows access to its status and result.
-
-`X-Client-ID` prevents overlapping bulk jobs but is not an authentication credential.
-
-Do not process confidential, personal, or regulated data without adding authentication, authorization, HTTPS, rate limiting, and secure file storage.
-
-## Engineering Decisions
-
-### Asynchronous task processing
-
-Celery keeps slow PDF generation outside Flask request handlers, preventing large jobs from blocking normal API requests.
-
-### Separate workers
-
-Bulk orchestration and PDF rendering have different responsibilities. Separate workers prevent the orchestrator from blocking the workers needed to complete its child tasks.
-
-### Temporary Redis results
-
-Redis already supports Celery task messaging and results. Reusing it keeps the current system simple, while one-hour expiration limits storage growth.
-
-### Status polling
-
-Polling works for browsers and API clients and allows a job to be recovered after the original request has finished.
-
-### Isolated API tests
-
-Route tests mock Celery and Redis because they verify HTTP behavior and dispatch logic. Real service integration is checked separately through Docker.
+Run the commands only after configuring the isolated test dependencies as described in the workflow.
 
 ## Troubleshooting
 
-### Workers repeatedly restart
+| Problem | What to check |
+| --- | --- |
+| Application does not open | Docker is running; inspect `docker compose ps` and `docker compose logs docten-api`. |
+| Database errors | Verify `.env`, database readiness and `alembic upgrade head`. |
+| Login fails locally | Account exists; local HTTP uses `SESSION_COOKIE_SECURE=false`. |
+| Upload rejected | File format, required columns, request size, quotas and row limits. |
+| Job fails during processing | Inspect `docker compose logs docten-worker-bulk` or `docker compose logs docten-worker-fast`. |
+| S3 access errors | Check bucket name, region, profile, credentials and IAM permissions. |
+| Download expired | Generate a new document when quota permits. |
 
-Inspect the worker logs:
+## Scope and limitations
 
-```bash
-docker compose logs docten-worker-fast --tail=100
-docker compose logs docten-worker-bulk --tail=100
-```
+DocTen is a single-instance deployed engineering project, not a managed high-availability billing service. It does not currently provide self-registration, automatic failover, guaranteed exactly-once processing or payment integration. Worker interruption can require manual job recovery. The worker enforces a 10,000-row limit while the upload validator accepts up to 20,000 rows; use the lower limit until these are aligned. Invoice amounts use the current rendering implementation; verify financial calculations and legal requirements before business use.
 
-### A job remains in `PENDING`
+## Contributing and support
 
-Confirm that the workers are running and listening to the correct queues:
+Open an [issue](https://github.com/Musadiq071/DocTen/issues) with reproduction steps, expected behaviour and sanitised logs. Do not include customer data, passwords, API keys or signed URLs. For contributions, fork the repository, make a focused change, run tests and submit a pull request.
 
-```bash
-docker compose ps
-docker compose logs docten-worker-fast --tail=100
-docker compose logs docten-worker-bulk --tail=100
-```
-
-### A previous download no longer works
-
-Results expire after one hour. Submit the invoice or spreadsheet again to create a new job.
-
-### The API does not start
-
-Inspect the API logs:
-
-```bash
-docker compose logs docten-api --tail=100
-```
-
-Confirm that port `5000` is available.
-
-## Roadmap
-
-- Add Docker-based integration testing to CI
-- Expand job status, download, and failure-path tests
-- Add authenticated job ownership
-- Add API rate limiting
-- Move generated files to object storage
-- Add signed, short-lived download URLs
-- Add persistent job metadata
-- Use decimal arithmetic for financial calculations
-- Add configurable currencies and invoice dates
-- Replace polling orchestration with a Celery workflow primitive
-- Add repeatable performance benchmarks
-
-## Contributing
-
-Issues and focused pull requests are welcome.
-
-Before submitting a change:
-
-1. Keep the change focused.
-2. Add or update tests when behavior changes.
-3. Run the test suite:
-
-   ```bash
-   pytest -q
-   ```
-
-4. Validate Docker Compose:
-
-   ```bash
-   docker compose config --quiet
-   ```
-
-5. Explain what changed and why.
+Maintained by [Musadiq Hussain](https://github.com/Musadiq071).
 
 ## License
 
-DocTen is available under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE).
