@@ -1,16 +1,17 @@
+
 import io
 import json
 import time
 import zipfile
-import threading
 import requests
-
+import os
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-BASE_URL = "http://localhost:5000"
+BASE_URL = os.getenv("BENCHMARK_BASE_URL", "http://localhost:5000")
 CSV_FILE = Path("benchmark_500.csv")
-POLL_INTERVAL = 3
+POLL_INTERVAL = 15
+SUBMISSION_INTERVAL = 22
 TIMEOUT = 3600
 
 clients = json.loads(Path("benchmark_keys.json").read_text())
@@ -19,10 +20,8 @@ file_bytes = CSV_FILE.read_bytes()
 assert len(clients) == 10
 assert len({c["client_id"] for c in clients}) == 10
 
-barrier = threading.Barrier(10)
 
-
-def run_client(client):
+def run_client(client, index):
     name = client["name"]
 
     with requests.Session() as session:
@@ -30,7 +29,7 @@ def run_client(client):
             "Authorization": f"Bearer {client['api_key']}"
         })
 
-        barrier.wait(timeout=30)
+        time.sleep(index * SUBMISSION_INTERVAL)
         started = time.monotonic()
 
         response = session.post(
@@ -101,7 +100,10 @@ def run_client(client):
         )
 
         if response.status_code != 302:
-            raise RuntimeError(f"{name}: download failed")
+            raise RuntimeError(
+                f"{name}: download failed: "
+                f"{response.status_code}"
+            )
 
         # Download from S3 without forwarding the API key.
         download = requests.get(
@@ -130,6 +132,8 @@ def run_client(client):
             "average_poll_ms": round(
                 sum(poll_times) / len(poll_times) * 1000, 2
             ),
+            "max_poll_ms": round(max(poll_times) * 1000, 2),
+            "poll_count": len(poll_times),
             "zip_bytes": len(download.content)
         }
 
@@ -140,8 +144,8 @@ started = time.monotonic()
 
 with ThreadPoolExecutor(max_workers=10) as executor:
     futures = {
-        executor.submit(run_client, client): client["name"]
-        for client in clients
+        executor.submit(run_client, client, index): client["name"]
+        for index, client in enumerate(clients)
     }
 
     for future in as_completed(futures):
@@ -149,11 +153,18 @@ with ThreadPoolExecutor(max_workers=10) as executor:
             result = future.result()
             results.append(result)
             print(f"COMPLETED: {result}", flush=True)
+
         except Exception as error:
             failures.append(futures[future])
+
+            detail = (
+                str(error)
+                if isinstance(error, (RuntimeError, TimeoutError))
+                else type(error).__name__
+            )
+
             print(
-                f"FAILED: {futures[future]} "
-                f"({type(error).__name__})",
+                f"FAILED: {futures[future]} ({detail})",
                 flush=True
             )
 
@@ -161,10 +172,12 @@ elapsed = time.monotonic() - started
 total_invoices = sum(r["invoices"] for r in results)
 
 report = {
+    "environment": BASE_URL,
     "successful_jobs": len(results),
     "failed_jobs": len(failures),
     "total_invoices": total_invoices,
     "elapsed_seconds": round(elapsed, 2),
+    "elapsed_minutes": round(elapsed / 60, 2),
     "invoices_per_second": round(total_invoices / elapsed, 2),
     "results": results,
     "failures": failures
